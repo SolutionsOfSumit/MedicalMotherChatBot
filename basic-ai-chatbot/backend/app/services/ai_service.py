@@ -4,6 +4,7 @@ import httpx
 from fastapi import HTTPException, status
 
 from app.config import AI_API_KEY, AI_API_URL, AI_MODEL
+from app.services.image_service import extract_attached_images
 from app.services.pdf_service import extract_attached_files_text
 
 SYSTEM_PROMPT = (
@@ -12,10 +13,11 @@ SYSTEM_PROMPT = (
 )
 SYSTEM_PROMPT_WITH_FILES = (
     "You are a helpful, friendly assistant. "
-    "Answer the user's question clearly and concisely using the attached PDF content when relevant. "
-    "If the answer is not in the attached PDF content, say that the information was not found in the PDF."
+    "Answer the user's question clearly and concisely using the attached PDF content and images when relevant. "
+    "For images, carefully read all visible text, numbers, labels, and visual details. "
+    "If the answer is not in the attached files, say that the information was not found in the attached files."
 )
-REQUEST_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+REQUEST_TIMEOUT = httpx.Timeout(60.0, connect=10.0)
 
 
 async def generate_reply(message: str, files: list[str] | None = None) -> str:
@@ -25,8 +27,27 @@ async def generate_reply(message: str, files: list[str] | None = None) -> str:
             detail="AI service is not configured. Set AI_API_KEY in backend/.env and restart the server.",
         )
 
-    attached_text = await asyncio.to_thread(extract_attached_files_text, files or [])
-    if attached_text:
+    attached_files = files or []
+    attached_text = await asyncio.to_thread(extract_attached_files_text, attached_files)
+    attached_images = await asyncio.to_thread(extract_attached_images, attached_files)
+
+    if attached_images:
+        system_prompt = SYSTEM_PROMPT_WITH_FILES
+        content_parts = []
+        if attached_text:
+            content_parts.append(
+                {"type": "text", "text": f"Attached PDF content:\n\n{attached_text}"}
+            )
+        for image in attached_images:
+            content_parts.append(
+                {"type": "text", "text": f"Attached image: {image['filename']}"}
+            )
+            content_parts.append(
+                {"type": "image_url", "image_url": {"url": image["data_url"]}}
+            )
+        content_parts.append({"type": "text", "text": f"User question: {message}"})
+        user_content = content_parts
+    elif attached_text:
         system_prompt = SYSTEM_PROMPT_WITH_FILES
         user_content = (
             "Attached PDF content:\n\n"

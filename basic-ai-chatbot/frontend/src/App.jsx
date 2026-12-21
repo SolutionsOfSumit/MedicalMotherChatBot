@@ -8,6 +8,13 @@ import './App.css';
 
 let nextMessageId = 0;
 
+const IMAGE_EXTENSION_PATTERN =
+  /\.(jpe?g|jfif|png|apng|webp|gif|bmp|tiff?|heic|heif|hif|avif|ico|tga|ppm|pgm|pbm|pcx)$/i;
+
+function isImageFilename(filename) {
+  return IMAGE_EXTENSION_PATTERN.test(filename);
+}
+
 function getInitialTheme() {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
@@ -80,11 +87,15 @@ function App() {
       }
     }
 
-    if (text) {
+    const hasUploadedImage = uploadedFilenames.some(isImageFilename);
+    const promptText =
+      text || (hasUploadedImage ? 'Extract all information from the attached image(s).' : '');
+
+    if (promptText) {
       setIsLoading(true);
 
       try {
-        const reply = await sendMessage(text, uploadedFilenames);
+        const reply = await sendMessage(promptText, uploadedFilenames);
         setMessages((previousMessages) => [
           ...previousMessages,
           createMessage('assistant', reply),

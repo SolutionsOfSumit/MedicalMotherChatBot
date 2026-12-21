@@ -13,7 +13,7 @@ This file is the first thing a new agent should read in this folder, together wi
 
 `basic-ai-chatbot/` contains the complete project:
 
-- `backend/` — Python 3.13 / FastAPI API (`POST /api/chat`, `POST /api/upload`; uploads saved to `backend/uploads/`; attached PDFs read with PyMuPDF, with RapidOCR fallback for scanned pages).
+- `backend/` — Python 3.13 / FastAPI API (`POST /api/chat`, `POST /api/upload`; uploads saved to `backend/uploads/`; attached PDFs read with PyMuPDF, with RapidOCR fallback for scanned pages; attached images normalized with Pillow and sent to the configured model as Gemini/OpenAI-style vision inputs).
 - `frontend/` — React 19 + Vite 8 single-page chat UI (plain CSS, Fetch API).
 - `README.md` — step-by-step local setup and API/env documentation.
 
@@ -32,7 +32,8 @@ Browser (React state only, no storage)
     -> backend/app/schemas/chat.py (ChatRequest: 1-4000 chars, trimmed, non-blank; files optional safe basenames, max 20)
     -> backend/app/services/ai_service.py
        -> backend/app/services/pdf_service.py (PyMuPDF extracts text from attached PDFs in backend/uploads/)
-    -> HTTPX POST to AI_API_URL (PDF text + question in user content)
+       -> backend/app/services/image_service.py (Pillow normalizes attached images to base64 data URLs)
+    -> HTTPX POST to AI_API_URL (PDF text + image_url parts + question in user content)
     -> external OpenAI-compatible Chat Completions API
   <- { "reply": "..." }  -> assistant bubble, or error bubble from thrown Error
 
@@ -44,12 +45,14 @@ Upload flow:
       -> backend/app/routes/uploads.py (POST /api/upload)
       -> saves to backend/uploads/<sanitized unique name> (max 10 MB, dir auto-created, gitignored)
     <- { "message": "File uploaded successfully: <name>", "filename": "<name>" } -> assistant bubble, or error bubble
-  -> if text was also typed, sendMessage(text, uploadedFilenames) -> user bubble, then AI reply after uploads finish
+  -> if text was also typed (or images were uploaded), sendMessage(prompt, uploadedFilenames) -> user bubble, then AI reply after uploads finish
 ```
 
-- Chat requests send a system prompt plus the current user message, optionally with text extracted from attached PDFs. No prior messages, no database, no browser storage.
+- Chat requests send a system prompt plus the current user message, optionally with text extracted from attached PDFs and/or attached images as vision inputs. No prior messages, no database, no browser storage.
 - **Uploads:** `backend/app/routes/uploads.py` handles one file per request; `ChatInput` stages selected files in `pendingFiles` and only submits them on Enter/Send, and `App.handleSendMessage(text, files)` uploads them sequentially, appending a success or error bubble for each, then sends any typed text (with the saved filenames of successful uploads) to the AI. Filenames are reduced to a safe basename (`_safe_filename`), duplicates get `_1`, `_2`, ... (`_unique_destination`), max 10 MB per file, empty files rejected. `python-multipart` is required by FastAPI for multipart form parsing.
-- **PDF extraction:** `backend/app/services/pdf_service.py` uses PyMuPDF (`pymupdf`) to extract digital text from `.pdf` attachments found in `backend/uploads/` (safe basenames only), capped at 30,000 characters total across attached PDFs. Pages with fewer than 20 characters of digital text are OCR'd with RapidOCR (`rapidocr`) on PyMuPDF-rendered 150 DPI page images (max 20 OCR pages); the OCR engine is a lazy module singleton and OCR errors fall back to digital text. Non-PDF files are stored only and ignored for answering. `ai_service.py` runs extraction via `asyncio.to_thread(...)` so OCR does not block the event loop, then uses `SYSTEM_PROMPT_WITH_FILES` and prepends `Attached PDF content: ... User question: ...` to the user message when text is present. Scanned PDFs take several seconds per page (a 10-page scan took ~57 s locally).
+- **PDF extraction:** `backend/app/services/pdf_service.py` uses PyMuPDF (`pymupdf`) to extract digital text from `.pdf` attachments found in `backend/uploads/` (safe basenames only), capped at 30,000 characters total across attached PDFs. Pages with fewer than 20 characters of digital text are OCR'd with RapidOCR (`rapidocr`) on PyMuPDF-rendered 150 DPI page images (max 20 OCR pages); the OCR engine is a lazy module singleton and OCR errors fall back to digital text. `ai_service.py` runs extraction via `asyncio.to_thread(...)` so OCR does not block the event loop, then uses `SYSTEM_PROMPT_WITH_FILES` and prepends `Attached PDF content: ... User question: ...` to the user message when text is present. Scanned PDFs take several seconds per page (a 10-page scan took ~57 s locally).
+- **Image extraction (Gemini vision):** `backend/app/services/image_service.py` handles `.jpg`/`.jpeg`/`.jfif`/`.jpe`, `.png`/`.apng`, `.webp`, `.gif`, `.bmp`, `.tif`/`.tiff`, `.heic`/`.heif`/`.hif` (via `pillow-heif`), `.avif`, `.ico`, `.tga`, `.ppm`/`.pgm`/`.pbm`, `.pcx`, and any other file Pillow can open (unknown extension but valid image data). It applies EXIF orientation, resizes to max 2048 px, passes JPEG/PNG/WebP through when already within limits, otherwise converts to PNG (alpha) or JPEG (quality 85); corrupt known image extensions return 400. Limits: max 5 images per message, 4 MB per normalized image, 14 MB total. Images become base64 `data:<mime>;base64,...` URLs; `ai_service.py` sends `content` as a list of `{type: "text"}` and `{type: "image_url", image_url: {url}}` parts, with PDF text first if both are attached. The configured model must support vision input. Image extraction also runs via `asyncio.to_thread(...)`.
+- **Auto image prompt:** `App.jsx` has `isImageFilename()` (matching the same image extensions); when only images are submitted with no typed text, it sends `"Extract all information from the attached image(s)."` automatically. PDF-only submissions without text still just upload (no AI call).
 - `backend/app/config.py` loads `backend/.env` via `python-dotenv` and exposes `AI_API_KEY`, `AI_API_URL`, `AI_MODEL`, `FRONTEND_ORIGIN` (with defaults when unset/blank, except `AI_API_KEY`).
 - AI calls and upstream error mapping live only in `backend/app/services/ai_service.py`; route handlers stay thin.
 - Frontend error handling: `chatService.js` turns network errors, non-2xx `detail` responses, and malformed payloads into `Error` messages that `App.jsx` renders as error bubbles.
@@ -59,7 +62,7 @@ Upload flow:
 | Condition | Backend response |
 | --- | --- |
 | `AI_API_KEY` empty | 503 with setup hint |
-| HTTPX timeout (30 s total, 10 s connect) | 504 |
+| HTTPX timeout (60 s total, 10 s connect) | 504 |
 | HTTPX connection/request error | 502 "Could not reach the AI service..." |
 | Upstream 401/403 | 502 "rejected the API key" |
 | Upstream 429 | 502 "rate-limited or out of quota" |
@@ -70,6 +73,9 @@ Upload flow:
 | Attached file not found in `backend/uploads/` | 400 "Attached file not found: <name>." |
 | PDF unreadable/corrupt | 400 "Could not read the PDF file: <name>." |
 | PDF has no extractable text even after OCR | 400 "No readable text was found in the PDF file: <name>." |
+| Image corrupt/unreadable | 400 "Could not read the image file: <name>." |
+| More than 5 images in one request | 400 "Too many image attachments. Maximum is 5 images per message." |
+| Attached images exceed 14 MB total after normalization | 400 "The attached images are too large in total. Maximum total size is 14 MB." |
 
 ### Upload endpoint (`uploads.py`)
 
@@ -89,7 +95,7 @@ Upload flow:
 - **New Chat** clears `messages` and bumps `inputKey` to remount `ChatInput` (clears draft and refocuses). **Clear conversation** only clears `messages`. Both action buttons, Send, and the upload button are disabled while `isLoading` or `isUploading` is true to avoid in-flight response races.
 - `ChatWindow.jsx` shows empty state, message list, typing indicator bubble (`isLoading`), and scrolls to bottom via `scrollIntoView`.
 - `ChatInput.jsx` is a controlled textarea (max 4000 chars) with auto-resize, Enter to send, Shift+Enter for newline, IME-composition guard, plus a paperclip attach button (`📎`, `⏳` while uploading) backed by a hidden `<input type="file" multiple>`. Selected files are kept in local `pendingFiles` state and rendered as removable chips (name + formatted size) above the input row; selecting files resets the hidden input and focuses the textarea. Nothing is uploaded until submit, when `onSend(text, pendingFiles)` is called and the composer clears. Enter also submits when only attachments are staged.
-- `chatService.js` reads `import.meta.env.VITE_API_URL` (optional, default `http://localhost:8000`) and strips trailing slashes; exports `sendMessage(message, files)` (`POST /api/chat` with `{ message, files }`) and `uploadFile()` (`POST /api/upload`, `FormData` with field `file`, no manual `Content-Type`; returns `{ message, filename }`). Both map network/non-OK/malformed responses to readable `Error`s rendered as error bubbles. `App.handleSendMessage` collects `filename`s from successful uploads and passes them to `sendMessage` when text was also typed.
+- `chatService.js` reads `import.meta.env.VITE_API_URL` (optional, default `http://localhost:8000`) and strips trailing slashes; exports `sendMessage(message, files)` (`POST /api/chat` with `{ message, files }`) and `uploadFile()` (`POST /api/upload`, `FormData` with field `file`, no manual `Content-Type`; returns `{ message, filename }`). Both map network/non-OK/malformed responses to readable `Error`s rendered as error bubbles. `App.handleSendMessage` collects `filename`s from successful uploads and passes them to `sendMessage` when text was also typed, or automatically when uploaded images are present (prompt: "Extract all information from the attached image(s).").
 - `vite.config.js` pins port `5173` with `strictPort: true` so it matches backend default `FRONTEND_ORIGIN`. If you change the port/config, update `FRONTEND_ORIGIN`/`VITE_API_URL` docs too.
 - No icon/animation libraries; CSS uses plain variables in `App.css` with a small pulse animation for the loading dots and a `prefers-reduced-motion` fallback.
 
@@ -100,12 +106,13 @@ Upload flow:
 - Do not move AI API logic into FastAPI route handlers.
 - Frontend and backend stay independent; communication is only via the REST endpoint.
 - Follow basic Python and React best practices; handle errors explicitly.
-- Do not install dependencies without a reason. Backend direct deps are exactly the eight in `basic-ai-chatbot/backend/requirements.txt` (`fastapi`, `uvicorn[standard]`, `httpx`, `python-dotenv`, `pydantic`, `python-multipart`, `pymupdf`, `rapidocr`); frontend adds only React, Vite, and the React Vite plugin. `rapidocr` brings transitive OCR/image packages (`onnxruntime`, `opencv-python-headless`, `Pillow`, `Shapely`, etc.) and bundles its ONNX models in the wheel.
+- Do not install dependencies without a reason. Backend direct deps are exactly the ten in `basic-ai-chatbot/backend/requirements.txt` (`fastapi`, `uvicorn[standard]`, `httpx`, `python-dotenv`, `pydantic`, `python-multipart`, `pymupdf`, `rapidocr`, `pillow`, `pillow-heif`); frontend adds only React, Vite, and the React Vite plugin. `rapidocr` brings transitive OCR/image packages (`onnxruntime`, `opencv-python-headless`, `Shapely`, etc.) and bundles its ONNX models in the wheel; `pillow-heif` bundles libheif for HEIC/HEIF decoding (Pillow itself comes via `rapidocr` and is pinned directly because `image_service.py` imports it).
 - **Keep requirements updated every time:** whenever a backend dependency is added, removed, or upgraded, update `basic-ai-chatbot/backend/requirements.txt` (pinned versions) and reinstall it. The root `requirements.txt` includes that file, so it updates automatically — do not duplicate the package list there.
 - Keep `README.md` accurate about APIs/env variables and where they live **other than `.env`** (`.env.example`, `app/config.py`, `app/main.py`, `chatService.js`).
 - Never put a real API key in `.env.example`, docs, source, or commits. `backend/.env` is gitignored and currently holds the user's Google Gemini API key (never copy or print it).
 - **Current local provider config (in `backend/.env`):** Google Gemini via its OpenAI-compatible endpoint (`AI_API_URL=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`) with `AI_MODEL=gemini-3.5-flash-lite`. The code defaults in `app/config.py` remain OpenAI. Other Gemini models tested on 2026-12-21: `gemini-4-hydrogen` and `gemini-4-helium` intermittently returned upstream HTTP 503 high-demand; `gemini-2.5-flash`/`gemini-2.5-flash-lite`/`gemini-4-argon` returned 404 (no longer available to new users); `gemini-4-carbon`/`gemini-4-neon`/`gemini-3.1-pro-preview`/`gemini-pro-latest` returned 429 quota errors.
 - **PDF OCR note:** The user's sample PDFs in `basic-ai-chatbot/documents/` (`CaseSummary_Fortis.pdf`, `LAMA_Discharge_Fortis.pdf`) are scanned image-only PDFs (0 chars of digital text), so the RapidOCR fallback is required for them. `rapidocr` is configured with `Global.log_level: error` to keep its logs quiet; models are bundled locally, no network download at runtime.
+- **Vision note:** Image attachments are sent to the same `AI_API_URL`/`AI_MODEL` in OpenAI-compatible `image_url` format (`data:image/...;base64,...`). Verified with `gemini-3.5-flash-lite` on PNG, JPEG, WebP, GIF, BMP, TIFF, HEIC, and AVIF images; vision requires a vision-capable model. `image_service.py` converts HEIC/HEIF, GIF, BMP, TIFF, AVIF, ICO, TGA, PPM/PGM/PBM, PCX, and unknown-extension images to JPEG/PNG with Pillow before sending, resizing to max 2048 px and applying EXIF orientation.
 
 ## Local tooling in this environment (WSL2 on Windows)
 
