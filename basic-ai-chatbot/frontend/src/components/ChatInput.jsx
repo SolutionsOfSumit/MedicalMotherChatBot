@@ -3,9 +3,11 @@ import { useRef, useState } from 'react';
 const MAX_MESSAGE_LENGTH = 4000;
 const MAX_TEXTAREA_HEIGHT = 140;
 
-function ChatInput({ onSend, isLoading }) {
+function ChatInput({ onSend, onUpload, isLoading, isUploading }) {
   const [text, setText] = useState('');
   const textareaRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const isBusy = isLoading || isUploading;
 
   const resizeTextarea = (element) => {
     element.style.height = 'auto';
@@ -21,7 +23,7 @@ function ChatInput({ onSend, isLoading }) {
     event.preventDefault();
 
     const message = text.trim();
-    if (!message || isLoading) {
+    if (!message || isBusy) {
       return;
     }
 
@@ -34,6 +36,15 @@ function ChatInput({ onSend, isLoading }) {
     }
   };
 
+  const handleFileChange = (event) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+
+    if (files.length > 0) {
+      onUpload(files);
+    }
+  };
+
   const handleKeyDown = (event) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -41,11 +52,29 @@ function ChatInput({ onSend, isLoading }) {
     }
   };
 
-  const canSend = text.trim().length > 0 && !isLoading;
+  const canSend = text.trim().length > 0 && !isBusy;
 
   return (
     <form className="chat-input" onSubmit={handleSubmit}>
       <div className="chat-input-row">
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          hidden
+          onChange={handleFileChange}
+        />
+        <button
+          type="button"
+          className="attach-button"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={isBusy}
+          aria-label={isUploading ? 'Uploading files' : 'Upload files'}
+          aria-busy={isUploading}
+          title={isUploading ? 'Uploading files...' : 'Upload files'}
+        >
+          <span aria-hidden="true">{isUploading ? '⏳' : '📎'}</span>
+        </button>
         <textarea
           ref={textareaRef}
           className="chat-textarea"

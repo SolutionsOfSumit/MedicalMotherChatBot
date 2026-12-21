@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 import ChatInput from './components/ChatInput.jsx';
 import ChatWindow from './components/ChatWindow.jsx';
-import { sendMessage } from './services/chatService.js';
+import { sendMessage, uploadFile } from './services/chatService.js';
 
 import './App.css';
 
@@ -25,6 +25,7 @@ function createMessage(sender, text, isError = false) {
 function App() {
   const [messages, setMessages] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
   const [inputKey, setInputKey] = useState(0);
   const [theme, setTheme] = useState(getInitialTheme);
 
@@ -36,8 +37,16 @@ function App() {
     setTheme((previousTheme) => (previousTheme === 'dark' ? 'light' : 'dark'));
   };
 
+  const appendErrorMessage = (error, fallbackMessage) => {
+    const errorText = error instanceof Error ? error.message : fallbackMessage;
+    setMessages((previousMessages) => [
+      ...previousMessages,
+      createMessage('assistant', errorText, true),
+    ]);
+  };
+
   const handleSendMessage = async (text) => {
-    if (isLoading) {
+    if (isLoading || isUploading) {
       return;
     }
 
@@ -48,16 +57,36 @@ function App() {
       const reply = await sendMessage(text);
       setMessages((previousMessages) => [...previousMessages, createMessage('assistant', reply)]);
     } catch (error) {
-      const errorText =
-        error instanceof Error
-          ? error.message
-          : 'Something went wrong while getting a response. Please try again.';
-      setMessages((previousMessages) => [
-        ...previousMessages,
-        createMessage('assistant', errorText, true),
-      ]);
+      appendErrorMessage(error, 'Something went wrong while getting a response. Please try again.');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleUploadFiles = async (files) => {
+    if (isLoading || isUploading || files.length === 0) {
+      return;
+    }
+
+    setIsUploading(true);
+
+    try {
+      for (const file of files) {
+        try {
+          const message = await uploadFile(file);
+          setMessages((previousMessages) => [
+            ...previousMessages,
+            createMessage('assistant', message),
+          ]);
+        } catch (error) {
+          appendErrorMessage(
+            error,
+            'Something went wrong while uploading the file. Please try again.',
+          );
+        }
+      }
+    } finally {
+      setIsUploading(false);
     }
   };
 
@@ -98,7 +127,7 @@ function App() {
               type="button"
               className="button button--primary"
               onClick={handleNewChat}
-              disabled={isLoading}
+              disabled={isLoading || isUploading}
             >
               New Chat
             </button>
@@ -106,7 +135,7 @@ function App() {
               type="button"
               className="button button--secondary"
               onClick={handleClearConversation}
-              disabled={isLoading || messages.length === 0}
+              disabled={isLoading || isUploading || messages.length === 0}
             >
               Clear conversation
             </button>
@@ -116,7 +145,13 @@ function App() {
         <ChatWindow messages={messages} isLoading={isLoading} />
 
         <footer className="chat-footer">
-          <ChatInput key={inputKey} onSend={handleSendMessage} isLoading={isLoading} />
+          <ChatInput
+            key={inputKey}
+            onSend={handleSendMessage}
+            onUpload={handleUploadFiles}
+            isLoading={isLoading}
+            isUploading={isUploading}
+          />
         </footer>
       </div>
     </div>

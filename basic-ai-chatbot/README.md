@@ -3,10 +3,10 @@
 A minimal, stateless AI chatbot.
 
 - **Frontend:** React + Vite (JavaScript, plain CSS, Fetch API)
-- **Backend:** Python + FastAPI (Uvicorn, HTTPX, python-dotenv, Pydantic)
+- **Backend:** Python + FastAPI (Uvicorn, HTTPX, python-dotenv, Pydantic, python-multipart)
 - **AI provider:** any OpenAI-compatible Chat Completions API (OpenAI by default)
 
-The browser sends a question to `POST /api/chat`. The FastAPI backend calls the external AI API with HTTPX and returns the reply. Nothing is stored: the conversation lives only in React state and disappears on refresh. Each question is answered independently (previous messages are not sent to the AI).
+The browser sends a question to `POST /api/chat`. The FastAPI backend calls the external AI API with HTTPX and returns the reply. Files selected with the paperclip button are sent to `POST /api/upload` and saved in `backend/uploads/`. The conversation itself lives only in React state and disappears on refresh; each question is answered independently (previous messages are not sent to the AI).
 
 ## Project structure
 
@@ -19,13 +19,16 @@ basic-ai-chatbot/
 │   │   ├── main.py            # FastAPI app + CORS + router mounting
 │   │   ├── routes/
 │   │   │   ├── __init__.py
-│   │   │   └── chat.py        # POST /api/chat
+│   │   │   ├── chat.py        # POST /api/chat
+│   │   │   └── uploads.py     # POST /api/upload
 │   │   ├── services/
 │   │   │   ├── __init__.py
 │   │   │   └── ai_service.py  # HTTPX call to the AI API
 │   │   └── schemas/
 │   │       ├── __init__.py
-│   │       └── chat.py        # Pydantic request/response models
+│   │       ├── chat.py        # Pydantic request/response models
+│   │       └── upload.py      # upload response model
+│   ├── uploads/               # uploaded files (auto-created, gitignored)
 │   ├── venv/                  # local virtual environment (gitignored)
 │   ├── .env                   # local secrets (gitignored)
 │   ├── .env.example           # template for .env
@@ -65,6 +68,14 @@ basic-ai-chatbot/
   - Called only by the backend, in `backend/app/services/ai_service.py`, using HTTPX.
   - The API key never reaches the browser.
   - Any OpenAI-compatible Chat Completions endpoint can be used instead by changing `AI_API_URL` and `AI_MODEL`.
+
+### Local backend endpoints
+
+- **`POST /api/chat`** — JSON body `{ "message": "..." }` (1–4000 chars), returns `{ "reply": "..." }`.
+- **`POST /api/upload`** — multipart form field `file` (one or more files can be selected in the UI; each is sent in its own request).
+  - Saves files to `basic-ai-chatbot/backend/uploads/` (created automatically, gitignored). Filenames are sanitized; duplicates get `_1`, `_2`, ... suffixes. Max size is 10 MB per file.
+  - Success: `200 { "message": "File uploaded successfully: <saved-name>" }`. Errors use FastAPI's `{ "detail": "..." }` with 400 (empty/invalid name), 413 (too large), 422 (missing file), or 500 (save failure).
+  - Uploaded files are only stored; they are not sent to the AI.
 
 ### Backend environment variables
 
@@ -175,6 +186,7 @@ Open `http://localhost:5173` in your browser. Vite is configured to always use p
 ### 3. Use the chatbot
 
 - Type a question and press **Enter** (or click **Send**). Use **Shift + Enter** for a new line.
+- Click the paperclip button to upload one or more files. Each file is saved on the backend and a success or error message appears in the conversation.
 - A typing indicator appears while the AI response is loading.
 - **New Chat** clears the conversation and the input box and focuses the input.
 - **Clear conversation** empties the conversation.
@@ -197,11 +209,15 @@ npm run preview
 | Frontend shows "The AI service returned an error (HTTP 503)" or "rate-limited or out of quota" | The configured AI model is overloaded or unavailable on the provider's free tier. Try again, or set `AI_MODEL` in `backend/.env` to another available model and restart Uvicorn. |
 | Frontend shows "The AI service rejected the API key..." | The key is invalid or lacks access to `AI_MODEL`. Check both values and restart the backend. |
 | Frontend shows "Cannot reach the server..." | The backend is not running at `http://localhost:8000`. Start it, or set `VITE_API_URL` in `frontend/.env.local` to the correct URL and restart `npm run dev`. |
+| Upload fails with "The file is too large..." | Each file must be 10 MB or smaller. |
+| Upload fails with "The uploaded file is empty." or "invalid name" | Select a non-empty file with a normal filename. |
+| Backend fails to start with a `python-multipart` error | Reinstall backend dependencies: `pip install -r requirements.txt` (in `backend/` or the repo root). |
 | Browser console reports a CORS error | Make sure you opened the app at `http://localhost:5173` (not `127.0.0.1` or another port) or update `FRONTEND_ORIGIN` in `backend/.env` and restart Uvicorn. |
 | Port 5173 is already in use | Vite is set to fail instead of switching ports so CORS stays correct. Free port 5173, or change `server.port` in `frontend/vite.config.js` and `FRONTEND_ORIGIN` in `backend/.env` together. |
 
 ## Behaviour notes
 
 - Request limit: 1 to 4000 characters per message.
+- Upload limit: 10 MB per file, any file type; files are stored in `backend/uploads/` and are not analyzed by the AI. Filename is sanitized and de-duplicated; uploads are ignored by git.
 - The backend times out AI API calls after 30 seconds and returns a readable error message instead of crashing.
 - No database, authentication, chat history, RAG, agents, or local LLM hosting is used.

@@ -1,5 +1,42 @@
 const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 
+export async function uploadFile(file) {
+  const formData = new FormData();
+  formData.append('file', file);
+
+  let response;
+
+  try {
+    response = await fetch(`${API_BASE_URL}/api/upload`, {
+      method: 'POST',
+      body: formData,
+    });
+  } catch {
+    throw new Error('Cannot reach the server. Make sure the backend is running and try again.');
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const errorMessage =
+      typeof data?.detail === 'string'
+        ? data.detail
+        : 'Something went wrong while uploading the file. Please try again.';
+    throw new Error(errorMessage);
+  }
+
+  if (!data || typeof data.message !== 'string' || !data.message.trim()) {
+    throw new Error('The server returned an unexpected response.');
+  }
+
+  return data.message;
+}
+
 export async function sendMessage(message) {
   let response;
 

@@ -25,6 +25,10 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# Local documents / private files
+documents/
+uploads/
+
 # OS / editor
 .DS_Store
 Thumbs.db

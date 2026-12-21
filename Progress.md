@@ -4,9 +4,9 @@ Last updated: 2026-12-21
 
 ## Current status
 
-**Implementation complete and verified live with Google Gemini (configured in `backend/.env`).**
+**Implementation complete; chat and file upload verified live with Google Gemini (configured in `backend/.env`).**
 
-The stateless chatbot in `basic-ai-chatbot/` is built end to end. Backend and frontend dependencies are installed locally (`backend/venv/` with Windows Python 3.13.9, `frontend/node_modules/`). Error paths were verified against a temporary local mock of the OpenAI Chat Completions endpoint; the live path was verified against Google Gemini via its OpenAI-compatible endpoint. No background servers were started by the agent.
+The chatbot in `basic-ai-chatbot/` is built end to end, including a paperclip file-upload button that saves files to `backend/uploads/`. Backend and frontend dependencies are installed locally (`backend/venv/` with Windows Python 3.13.9, `frontend/node_modules/`). Error paths were verified against a temporary local mock of the OpenAI Chat Completions endpoint; the live chat path was verified against Google Gemini via its OpenAI-compatible endpoint; upload success/error paths were verified against the running backend with `curl.exe`. No background servers are left running.
 
 ## What was built
 
@@ -18,43 +18,55 @@ The stateless chatbot in `basic-ai-chatbot/` is built end to end. Backend and fr
   - `frontend/public/favicon.svg` — small chat-bubble favicon linked from `index.html`.
   - Python package files are named `__init__.py` (the `context.md` tree's `init.py` is treated as shorthand for these).
 - Backend (`basic-ai-chatbot/backend/`):
-  - `requirements.txt`: `fastapi==0.168.4`, `uvicorn[standard]==0.58.0`, `httpx==0.29.0`, `python-dotenv==1.2.4`, `pydantic==2.14.4`.
+  - `requirements.txt`: `fastapi==0.168.4`, `uvicorn[standard]==0.58.0`, `httpx==0.29.0`, `python-dotenv==1.2.4`, `pydantic==2.14.4`, `python-multipart==0.0.37`.
   - `app/config.py`: loads `backend/.env` and reads `AI_API_KEY`, `AI_API_URL`, `AI_MODEL`, `FRONTEND_ORIGIN` with safe defaults for optional vars.
   - `app/schemas/chat.py`: `ChatRequest` (1–4000 chars, stripped, rejects blank) and `ChatResponse`.
+  - `app/schemas/upload.py`: `UploadResponse` (`message`).
   - `app/services/ai_service.py`: HTTPX `AsyncClient` call to OpenAI-compatible Chat Completions endpoint; system prompt + user message only; explicit error mapping (see `AGENTS.md`).
   - `app/routes/chat.py`: thin `POST /chat` handler delegated to `generate_reply`.
-  - `app/main.py`: FastAPI app, CORS for `FRONTEND_ORIGIN`, includes chat router under `/api`.
-  - `.env.example` template; local `.env` with empty `AI_API_KEY`; `.gitignore` covers `.env`, `venv/`, `__pycache__/`.
+  - `app/routes/uploads.py`: `POST /upload` multipart handler (`UploadFile`), saves to `backend/uploads/` (auto-created); sanitizes filename to basename, adds `_1`/`_2` suffixes for duplicates, 10 MB max, rejects empty files, cleans up partial files on error.
+  - `app/main.py`: FastAPI app, CORS for `FRONTEND_ORIGIN`, includes chat and uploads routers under `/api`.
+  - `.env.example` template; local `.env` holds the user's Gemini key (gitignored); `.gitignore` covers `.env`, `venv/`, `uploads/`, `__pycache__/`.
 - Frontend (`basic-ai-chatbot/frontend/`):
   - React `19.3.1`, Vite `8.4.5`, `@vitejs/plugin-react` `6.3.1`; scripts `dev`, `build`, `preview`.
-  - `App.jsx`: in-memory `messages`, `isLoading`, `inputKey`, `theme`; New Chat resets messages + input; Clear conversation clears transcript; buttons/send disabled while loading; header theme toggle (starts from `prefers-color-scheme`, no storage).
+  - `App.jsx`: in-memory `messages`, `isLoading`, `isUploading`, `inputKey`, `theme`; New Chat resets messages + input; Clear conversation clears transcript; buttons/send/upload disabled while chat is loading or files are uploading; header theme toggle (starts from `prefers-color-scheme`, no storage); `handleUploadFiles()` uploads selected files sequentially and appends success/error bubbles; shared `appendErrorMessage()` helper.
   - `ChatWindow.jsx`: empty state, message list, 3-dot typing indicator bubble, auto-scroll to bottom.
   - `Message.jsx`: user-aligned right, assistant-aligned left, error bubble styling/role.
-  - `ChatInput.jsx`: auto-resizing textarea, Enter sends, Shift+Enter newline, IME guard, 4000 char max, hint text.
-  - `chatService.js`: Fetch `POST {VITE_API_URL}/api/chat`; maps network/non-OK/malformed responses to readable `Error`s.
-  - `App.css`: clean neutral/indigo chat layout; fixed-height column with input pinned at bottom; responsive mobile styles; reduced-motion support; light palette in `:root` and dark palette under `:root[data-theme='dark']` (all colors via variables, `color-scheme` set per theme).
+  - `ChatInput.jsx`: auto-resizing textarea, Enter sends, Shift+Enter newline, IME guard, 4000 char max, hint text; paperclip upload button backed by a hidden `<input type="file" multiple>` that resets after selection.
+  - `chatService.js`: Fetch `POST {VITE_API_URL}/api/chat` and `POST {VITE_API_URL}/api/upload` (FormData `file`); maps network/non-OK/malformed responses to readable `Error`s.
+  - `App.css`: clean neutral/indigo chat layout; fixed-height column with input pinned at bottom; responsive mobile styles; reduced-motion support; light palette in `:root` and dark palette under `:root[data-theme='dark']` (all colors via variables, `color-scheme` set per theme); attach-button styling.
 - Docs: `basic-ai-chatbot/README.md` (run steps, API/env reference and where each var is defined/read outside `.env`, troubleshooting), `AGENTS.md` and `Progress.md` here.
 - Root `requirements.txt` — forwards to `basic-ai-chatbot/backend/requirements.txt` with `-r`, so `pip install -r requirements.txt` works from the MotherGPT root while the backend file stays the single source of truth (it never needs manual syncing).
-- Root `.gitignore` — ignores `.env`/`.env.*` (keeps `!.env.example`), Python caches/venvs, `node_modules/`, `dist/`, `.vite/`, logs, and OS/editor files; nested `backend/.gitignore` and `frontend/.gitignore` still apply too.
+- Root `.gitignore` — ignores `.env`/`.env.*` (keeps `!.env.example`), Python caches/venvs, `node_modules/`, `dist/`, `.vite/`, logs, `documents/` directories (including `basic-ai-chatbot/documents/` with local PDFs), `uploads/` directories (`basic-ai-chatbot/backend/uploads/`), and OS/editor files; nested `backend/.gitignore` and `frontend/.gitignore` still apply too.
 
 ## Key decisions
 
 - **Local provider:** `backend/.env` uses Google Gemini through its OpenAI-compatible endpoint (`AI_API_URL=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`, `AI_MODEL=gemini-3.5-flash-lite`) with the user's Gemini API key. The key is only in the gitignored `.env` and is never printed or committed. Code defaults remain OpenAI (`gpt-4o-mini`).
 - **Why the model was changed:** the user's original `AI_MODEL=gemini-4-hydrogen` made Gemini return upstream HTTP 503 ("experiencing high demand"), which the backend surfaced as `502 {"detail":"The AI service returned an error (HTTP 503)."}`. `gemini-3.5-flash-lite` answered reliably and quickly in repeated direct tests.
 - **Provider interface:** the backend still speaks plain OpenAI-compatible Chat Completions over HTTPX (no SDK dependency); switching providers only requires `AI_API_URL`/`AI_MODEL`/`AI_API_KEY` in `backend/.env`.
-- **Stateless:** each request contains only a system prompt and the current user message. Nothing persisted on server or browser.
+- **Stateless chat, stored uploads:** chat requests contain only a system prompt and the current user message; conversation lives only in React state. Uploaded files are persisted in `backend/uploads/` (per the user's upload requirement), gitignored, and are not sent to the AI.
+- **Upload rules:** one file per request (UI uploads selected files sequentially), 10 MB max per file, any file type, filename sanitized to a safe basename, duplicates saved as `name_1.ext`, `name_2.ext`, etc.; empty files rejected; partial files removed on error. Requires `python-multipart` for FastAPI form parsing.
 - **CORS:** single `FRONTEND_ORIGIN` (default `http://localhost:5173`) matching Vite's pinned port.
 - **Venv:** created with Windows Python so the user can run `venv\Scripts\activate` on their machine; it is local-only and ignored by git.
 
 ## Verification performed (2026-12-21)
 
-- `pip install -r requirements.txt` in Windows venv: success (resolved packages listed above).
+- `pip install -r requirements.txt` in Windows venv: success (resolved packages listed above); `python-multipart==0.0.37` installed for upload support.
 - Root `.gitignore` check with `git check-ignore -v`: root `.env`, `*.log`, `.vscode/settings.json` ignored; `basic-ai-chatbot/backend/.env.example` not ignored (correct); nested `.env`, `venv/`, `node_modules/`, `dist/`, `__pycache__/` still ignored.
-- Root `requirements.txt`: `basic-ai-chatbot/backend/venv/Scripts/python.exe -m pip install --dry-run -r requirements.txt` from the MotherGPT root resolved through the `-r` include and reported all five pinned backend requirements already satisfied.
+- Root `requirements.txt`: `basic-ai-chatbot/backend/venv/Scripts/python.exe -m pip install --dry-run -r requirements.txt` from the MotherGPT root resolved through the `-r` include and reported all six pinned backend requirements already satisfied.
 - `npm install`: success, 21 packages audited, 0 vulnerabilities.
-- `npm run build`: success (Vite 8.4.5, 20 modules, JS ~223.1 kB / 69.9 kB gzip, CSS ~5.9 kB) after adding dark mode. `dist/` was removed after verification.
+- `npm run build`: success (Vite 8.4.5, 20 modules, JS ~224.4 kB / 70.2 kB gzip, CSS ~6.35 kB) after adding the upload button. `dist/` was removed after verification.
 - Dark mode dev-server check: running Vite server on 5173 served updated `src/App.jsx` containing the theme toggle (`Switch to dark mode`); no visual browser click-through was run.
-- Backend import/schema smoke check: `app.main:app` loads; OpenAPI contains `/api/chat`.
+- Backend import/schema smoke check: `app.main:app` loads; OpenAPI contains `/api/chat` and `/api/upload`.
+- Upload endpoint live tests (Windows Python, port 8012, via `curl.exe`):
+  - Success: `POST /api/upload` with `upload-test.txt` → 200 `{"message":"File uploaded successfully: upload-test.txt"}`; file saved in `backend/uploads/`.
+  - Duplicate filename: same upload again → 200 `{"message":"File uploaded successfully: upload-test_1.txt"}`.
+  - Path traversal filename (`../../evil.txt`) → 200 saved safely as `evil.txt` in `backend/uploads/` (no path escape).
+  - Empty file → 400 `{"detail":"The uploaded file is empty."}`; no file left behind.
+  - 11 MB file → 413 `{"detail":"The file is too large. Maximum size is 10 MB."}`; partial file removed.
+  - Missing `file` field → 422 validation error.
+  - `POST /api/chat` still returned 200 after adding the upload router/dependency.
+  - All temporary test files and uploaded test files were removed; `backend/uploads/` left empty.
 - Live Uvicorn tests (Windows Python, port 8011/8012/8013, via `curl.exe`):
   - Empty `AI_API_KEY` → HTTP 503 `{"detail":"AI service is not configured. Set AI_API_KEY in backend/.env and restart the server."}`.
   - Blank message `"   "` → HTTP 422 validation error.
@@ -71,16 +83,16 @@ The stateless chatbot in `basic-ai-chatbot/` is built end to end. Backend and fr
 - Live Gemini verification (2026-12-21, user's running `uvicorn --reload` on port 8000 reloaded by touching `app/config.py`):
   - Direct probes of the Gemini OpenAI-compatible endpoint with the user's key: `gemini-4-hydrogen`, `gemini-4-helium`, `gemini-flash-latest`, `gemini-3.7-flash`, `gemini-3.8-flash` intermittently returned upstream 503 high-demand; `gemini-2.5-flash`, `gemini-2.5-flash-lite`, `gemini-4-argon` returned 404 (no longer available to new users); `gemini-4-carbon`, `gemini-4-neon`, `gemini-3.1-pro-preview`, `gemini-pro-latest` returned 429 quota errors. `gemini-3.5-flash-lite` answered 3/3 times (1.5–6.4 s); `gemini-3.6-flash` was slower/unstable (one 30 s timeout).
   - After changing `AI_MODEL` to `gemini-3.5-flash-lite`: `POST http://localhost:8000/api/chat` → HTTP 200 `{"reply":"The capital of France is Paris."}`; a second request with `Origin: http://localhost:5173` → HTTP 200 with `access-control-allow-origin: http://localhost:5173`.
-- Temp mock script/logs and `frontend/dist` cleaned up; agent-started test servers were stopped (the user's own backend on 8000 and Vite frontend on 5173 were left running).
+- Temp mock script/logs, upload test files, and `frontend/dist` cleaned up; agent-started test server on port 8012 was stopped (no listeners left on 8000/5173/8012 at the time of writing).
 
 ## Not verified / pending
 
-- **Visual/manual browser interaction:** live backend call verified via `curl.exe`; no real-browser click-through (send, loading dots, New Chat/Clear) was run.
+- **Visual/manual browser interaction:** live backend calls verified via `curl.exe`; no real-browser click-through (send, loading dots, New Chat/Clear, upload button/file picker) was run.
 - **30-second upstream timeout (504 path):** handled in code but not triggered live to avoid a 30 s test; logic mirrors the verified `httpx.TimeoutException` branch. Could be exercised with a slow mock if the handler is changed.
 - **Gemini model availability:** free-tier models can return transient upstream 503 high-demand or 429 quota errors; if that happens, switch `AI_MODEL` in `backend/.env` to another available model and reload/restart the backend.
 
 ## Suggested next steps
 
-1. Refresh `http://localhost:5173` and send a live question (backend on 8000 and frontend on 5173 are already running with Gemini configured).
+1. Start backend and frontend per `README.md`, refresh `http://localhost:5173`, send a live question, and try the paperclip upload button.
 2. If Gemini returns a high-demand/quota error, set `AI_MODEL` in `basic-ai-chatbot/backend/.env` to another working model (e.g. test with a direct request) and reload/restart Uvicorn.
-3. Only if requirements expand: keep AI logic in `services/ai_service.py`, avoid adding persistence/auth/databases unless explicitly asked, and update this file + `AGENTS.md` + `README.md`.
+3. Only if requirements expand (for example, sending uploaded files to the AI for analysis): keep AI logic in `services/ai_service.py`, avoid adding persistence/auth/databases unless explicitly asked, and update this file + `AGENTS.md` + `README.md`.

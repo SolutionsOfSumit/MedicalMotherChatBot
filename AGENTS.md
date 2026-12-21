@@ -13,7 +13,7 @@ This file is the first thing a new agent should read in this folder, together wi
 
 `basic-ai-chatbot/` contains the complete project:
 
-- `backend/` — Python 3.13 / FastAPI stateless API (`POST /api/chat`).
+- `backend/` — Python 3.13 / FastAPI API (`POST /api/chat`, `POST /api/upload`; uploads saved to `backend/uploads/`).
 - `frontend/` — React 19 + Vite 8 single-page chat UI (plain CSS, Fetch API).
 - `README.md` — step-by-step local setup and API/env documentation.
 
@@ -33,9 +33,18 @@ Browser (React state only, no storage)
     -> backend/app/services/ai_service.py (HTTPX POST to AI_API_URL)
     -> external OpenAI-compatible Chat Completions API
   <- { "reply": "..." }  -> assistant bubble, or error bubble from thrown Error
+
+Upload flow:
+  ChatInput paperclip button -> hidden file input (multiple) -> App.handleUploadFiles()
+  uploadFile() in frontend/src/services/chatService.js
+  fetch POST ${VITE_API_URL:-http://localhost:8000}/api/upload  FormData field "file"
+    -> backend/app/routes/uploads.py (POST /api/upload)
+    -> saves to backend/uploads/<sanitized unique name> (max 10 MB, dir auto-created, gitignored)
+  <- { "message": "File uploaded successfully: <name>" } -> assistant bubble, or error bubble
 ```
 
-- Each request sends only a system prompt plus the current user message. No prior messages, no database, no files, no browser storage.
+- Chat requests send only a system prompt plus the current user message. No prior messages, no database, no browser storage.
+- **Uploads:** `backend/app/routes/uploads.py` handles one file per request; `ChatInput` supports selecting multiple files and `App.handleUploadFiles()` uploads them sequentially, appending a success or error bubble for each. Filenames are reduced to a safe basename (`_safe_filename`), duplicates get `_1`, `_2`, ... (`_unique_destination`), max 10 MB per file, empty files rejected. Files are only stored in `backend/uploads/` and are not sent to the AI. `python-multipart` is required by FastAPI for multipart form parsing.
 - `backend/app/config.py` loads `backend/.env` via `python-dotenv` and exposes `AI_API_KEY`, `AI_API_URL`, `AI_MODEL`, `FRONTEND_ORIGIN` (with defaults when unset/blank, except `AI_API_KEY`).
 - AI calls and upstream error mapping live only in `backend/app/services/ai_service.py`; route handlers stay thin.
 - Frontend error handling: `chatService.js` turns network errors, non-2xx `detail` responses, and malformed payloads into `Error` messages that `App.jsx` renders as error bubbles.
@@ -54,14 +63,25 @@ Browser (React state only, no storage)
 | Empty or non-string content | 502 "empty response" |
 | Invalid request body | FastAPI 422 (Pydantic) |
 
+### Upload endpoint (`uploads.py`)
+
+| Condition | Backend response |
+| --- | --- |
+| Saved successfully | 200 `{"message": "File uploaded successfully: <saved-name>"}` |
+| Empty file | 400 "The uploaded file is empty." |
+| Missing/invalid filename after sanitizing | 400 "The uploaded file has an invalid name." |
+| File over 10 MB | 413 "The file is too large. Maximum size is 10 MB." |
+| Disk/save error | 500 "Could not save the uploaded file." (partial file removed) |
+| Missing `file` form field | FastAPI 422 |
+
 ## Frontend notes
 
-- State lives entirely in `App.jsx`: `messages`, `isLoading`, `inputKey`, `theme`. No `localStorage`/`sessionStorage`.
+- State lives entirely in `App.jsx`: `messages`, `isLoading`, `isUploading`, `inputKey`, `theme`. No `localStorage`/`sessionStorage`.
 - **Dark mode:** `theme` starts from the OS `prefers-color-scheme` (light fallback), a header toggle button switches it, and a `useEffect` sets `document.documentElement.dataset.theme`. `App.css` keeps all colors in `:root` variables and overrides them under `:root[data-theme='dark']` (including `color-scheme: dark`). Preference is session-only by design; it resets on refresh.
-- **New Chat** clears `messages` and bumps `inputKey` to remount `ChatInput` (clears draft and refocuses). **Clear conversation** only clears `messages`. Both action buttons and Send are disabled while `isLoading` is true to avoid in-flight response races.
+- **New Chat** clears `messages` and bumps `inputKey` to remount `ChatInput` (clears draft and refocuses). **Clear conversation** only clears `messages`. Both action buttons, Send, and the upload button are disabled while `isLoading` or `isUploading` is true to avoid in-flight response races.
 - `ChatWindow.jsx` shows empty state, message list, typing indicator bubble (`isLoading`), and scrolls to bottom via `scrollIntoView`.
-- `ChatInput.jsx` is a controlled textarea (max 4000 chars) with auto-resize, Enter to send, Shift+Enter for newline, IME-composition guard.
-- `chatService.js` reads `import.meta.env.VITE_API_URL` (optional, default `http://localhost:8000`) and strips trailing slashes.
+- `ChatInput.jsx` is a controlled textarea (max 4000 chars) with auto-resize, Enter to send, Shift+Enter for newline, IME-composition guard, plus a paperclip attach button (`📎`, `⏳` while uploading) backed by a hidden `<input type="file" multiple>`; selecting files resets the input so the same file can be chosen again.
+- `chatService.js` reads `import.meta.env.VITE_API_URL` (optional, default `http://localhost:8000`) and strips trailing slashes; exports `sendMessage()` (`POST /api/chat`) and `uploadFile()` (`POST /api/upload`, `FormData` with field `file`, no manual `Content-Type`). Both map network/non-OK/malformed responses to readable `Error`s rendered as error bubbles.
 - `vite.config.js` pins port `5173` with `strictPort: true` so it matches backend default `FRONTEND_ORIGIN`. If you change the port/config, update `FRONTEND_ORIGIN`/`VITE_API_URL` docs too.
 - No icon/animation libraries; CSS uses plain variables in `App.css` with a small pulse animation for the loading dots and a `prefers-reduced-motion` fallback.
 
@@ -72,7 +92,7 @@ Browser (React state only, no storage)
 - Do not move AI API logic into FastAPI route handlers.
 - Frontend and backend stay independent; communication is only via the REST endpoint.
 - Follow basic Python and React best practices; handle errors explicitly.
-- Do not install dependencies without a reason. Backend direct deps are exactly the five in `basic-ai-chatbot/backend/requirements.txt`; frontend adds only React, Vite, and the React Vite plugin.
+- Do not install dependencies without a reason. Backend direct deps are exactly the six in `basic-ai-chatbot/backend/requirements.txt` (`fastapi`, `uvicorn[standard]`, `httpx`, `python-dotenv`, `pydantic`, `python-multipart`); frontend adds only React, Vite, and the React Vite plugin.
 - **Keep requirements updated every time:** whenever a backend dependency is added, removed, or upgraded, update `basic-ai-chatbot/backend/requirements.txt` (pinned versions) and reinstall it. The root `requirements.txt` includes that file, so it updates automatically — do not duplicate the package list there.
 - Keep `README.md` accurate about APIs/env variables and where they live **other than `.env`** (`.env.example`, `app/config.py`, `app/main.py`, `chatService.js`).
 - Never put a real API key in `.env.example`, docs, source, or commits. `backend/.env` is gitignored and currently holds the user's Google Gemini API key (never copy or print it).
@@ -88,7 +108,7 @@ Browser (React state only, no storage)
   `WSLENV=AI_API_KEY:AI_API_URL:AI_MODEL AI_API_KEY=test AI_API_URL=http://127.0.0.1:9011/v1/chat/completions venv/Scripts/python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8012`
   (`load_dotenv` does not override process env vars.)
 - Starting `npm run dev` from WSL spawns a Windows `node.exe`; killing the WSL shell job may leave it alive. Find the listener with `netstat.exe -ano | grep :5173` and stop it with `taskkill.exe /PID <pid> /T /F`. Do not kill unrelated `node.exe`/`python.exe` processes.
-- `MotherGPT/.gitignore` covers `.env`/`.env.*` (with `!.env.example`), Python caches/venvs (`__pycache__/`, `venv/`, etc.), Node/build output (`node_modules/`, `dist/`, `.vite/`, logs), and OS/editor files. The nested `backend/.gitignore` and `frontend/.gitignore` remain as a second layer. The outer Windows user-profile repo still has no `.gitignore`.
+- `MotherGPT/.gitignore` covers `.env`/`.env.*` (with `!.env.example`), Python caches/venvs (`__pycache__/`, `venv/`, etc.), Node/build output (`node_modules/`, `dist/`, `.vite/`, logs), local `documents/` folders (e.g. `basic-ai-chatbot/documents/`), `uploads/` folders (`backend/uploads/`), and OS/editor files. The nested `backend/.gitignore` (now also `uploads/`) and `frontend/.gitignore` remain as a second layer. The outer Windows user-profile repo still has no `.gitignore`.
 
 ## Useful commands
 

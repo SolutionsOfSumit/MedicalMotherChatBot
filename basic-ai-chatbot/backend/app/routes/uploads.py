@@ -1,0 +1,71 @@
+import re
+from pathlib import Path
+
+from fastapi import APIRouter, File, HTTPException, UploadFile
+
+from app.config import BASE_DIR
+from app.schemas.upload import UploadResponse
+
+router = APIRouter(tags=["uploads"])
+
+UPLOAD_DIR = BASE_DIR / "uploads"
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+CHUNK_SIZE = 1024 * 1024
+UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _safe_filename(filename: str | None) -> str:
+    name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    name = UNSAFE_FILENAME_CHARS.sub("_", name).strip(" .")
+    if not name:
+        raise HTTPException(status_code=400, detail="The uploaded file has an invalid name.")
+    return name[:200]
+
+
+def _unique_destination(filename: str) -> Path:
+    destination = UPLOAD_DIR / filename
+    stem = destination.stem or "file"
+    suffix = destination.suffix
+    counter = 1
+    while destination.exists():
+        destination = UPLOAD_DIR / f"{stem}_{counter}{suffix}"
+        counter += 1
+    return destination
+
+
+@router.post("/upload", response_model=UploadResponse)
+async def upload_file(file: UploadFile = File(...)) -> UploadResponse:
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    destination = _unique_destination(_safe_filename(file.filename))
+    size = 0
+
+    try:
+        with destination.open("wb") as output:
+            while chunk := await file.read(CHUNK_SIZE):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=(
+                            "The file is too large. "
+                            f"Maximum size is {MAX_UPLOAD_BYTES // (1024 * 1024)} MB."
+                        ),
+                    )
+                output.write(chunk)
+    except HTTPException:
+        destination.unlink(missing_ok=True)
+        raise
+    except OSError as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not save the uploaded file.",
+        ) from exc
+    finally:
+        await file.close()
+
+    if size == 0:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+
+    return UploadResponse(message=f"File uploaded successfully: {destination.name}")
