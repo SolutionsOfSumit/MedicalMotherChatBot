@@ -30,21 +30,27 @@ export async function uploadFile(file) {
     throw new Error(errorMessage);
   }
 
-  if (!data || typeof data.message !== 'string' || !data.message.trim()) {
+  if (
+    !data ||
+    typeof data.message !== 'string' ||
+    !data.message.trim() ||
+    typeof data.filename !== 'string' ||
+    !data.filename.trim()
+  ) {
     throw new Error('The server returned an unexpected response.');
   }
 
-  return data.message;
+  return { message: data.message, filename: data.filename };
 }
 
-export async function sendMessage(message) {
+export async function sendMessage(message, files = []) {
   let response;
 
   try {
     response = await fetch(`${API_BASE_URL}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, files }),
     });
   } catch {
     throw new Error('Cannot reach the server. Make sure the backend is running and try again.');

@@ -3,12 +3,11 @@ from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 
-from app.config import BASE_DIR
+from app.config import UPLOAD_DIR
 from app.schemas.upload import UploadResponse
 
 router = APIRouter(tags=["uploads"])
 
-UPLOAD_DIR = BASE_DIR / "uploads"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
 UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -68,4 +67,7 @@ async def upload_file(file: UploadFile = File(...)) -> UploadResponse:
         destination.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 
-    return UploadResponse(message=f"File uploaded successfully: {destination.name}")
+    return UploadResponse(
+        message=f"File uploaded successfully: {destination.name}",
+        filename=destination.name,
+    )

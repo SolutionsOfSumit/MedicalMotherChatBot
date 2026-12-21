@@ -1,27 +1,47 @@
+import asyncio
+
 import httpx
 from fastapi import HTTPException, status
 
 from app.config import AI_API_KEY, AI_API_URL, AI_MODEL
+from app.services.pdf_service import extract_attached_files_text
 
 SYSTEM_PROMPT = (
     "You are a helpful, friendly assistant. "
     "Answer the user's question clearly and concisely."
 )
+SYSTEM_PROMPT_WITH_FILES = (
+    "You are a helpful, friendly assistant. "
+    "Answer the user's question clearly and concisely using the attached PDF content when relevant. "
+    "If the answer is not in the attached PDF content, say that the information was not found in the PDF."
+)
 REQUEST_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 
 
-async def generate_reply(message: str) -> str:
+async def generate_reply(message: str, files: list[str] | None = None) -> str:
     if not AI_API_KEY:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="AI service is not configured. Set AI_API_KEY in backend/.env and restart the server.",
         )
 
+    attached_text = await asyncio.to_thread(extract_attached_files_text, files or [])
+    if attached_text:
+        system_prompt = SYSTEM_PROMPT_WITH_FILES
+        user_content = (
+            "Attached PDF content:\n\n"
+            f"{attached_text}\n\n"
+            f"User question: {message}"
+        )
+    else:
+        system_prompt = SYSTEM_PROMPT
+        user_content = message
+
     payload = {
         "model": AI_MODEL,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": message},
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
         ],
     }
     headers = {

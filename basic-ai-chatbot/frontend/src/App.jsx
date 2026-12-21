@@ -45,48 +45,58 @@ function App() {
     ]);
   };
 
-  const handleSendMessage = async (text) => {
-    if (isLoading || isUploading) {
+  const handleSendMessage = async (text, files = []) => {
+    if (isLoading || isUploading || (!text && files.length === 0)) {
       return;
     }
 
-    setMessages((previousMessages) => [...previousMessages, createMessage('user', text)]);
-    setIsLoading(true);
-
-    try {
-      const reply = await sendMessage(text);
-      setMessages((previousMessages) => [...previousMessages, createMessage('assistant', reply)]);
-    } catch (error) {
-      appendErrorMessage(error, 'Something went wrong while getting a response. Please try again.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleUploadFiles = async (files) => {
-    if (isLoading || isUploading || files.length === 0) {
-      return;
+    if (text) {
+      setMessages((previousMessages) => [...previousMessages, createMessage('user', text)]);
     }
 
-    setIsUploading(true);
+    const uploadedFilenames = [];
 
-    try {
-      for (const file of files) {
-        try {
-          const message = await uploadFile(file);
-          setMessages((previousMessages) => [
-            ...previousMessages,
-            createMessage('assistant', message),
-          ]);
-        } catch (error) {
-          appendErrorMessage(
-            error,
-            'Something went wrong while uploading the file. Please try again.',
-          );
+    if (files.length > 0) {
+      setIsUploading(true);
+
+      try {
+        for (const file of files) {
+          try {
+            const uploadResult = await uploadFile(file);
+            uploadedFilenames.push(uploadResult.filename);
+            setMessages((previousMessages) => [
+              ...previousMessages,
+              createMessage('assistant', uploadResult.message),
+            ]);
+          } catch (error) {
+            appendErrorMessage(
+              error,
+              'Something went wrong while uploading the file. Please try again.',
+            );
+          }
         }
+      } finally {
+        setIsUploading(false);
       }
-    } finally {
-      setIsUploading(false);
+    }
+
+    if (text) {
+      setIsLoading(true);
+
+      try {
+        const reply = await sendMessage(text, uploadedFilenames);
+        setMessages((previousMessages) => [
+          ...previousMessages,
+          createMessage('assistant', reply),
+        ]);
+      } catch (error) {
+        appendErrorMessage(
+          error,
+          'Something went wrong while getting a response. Please try again.',
+        );
+      } finally {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -148,7 +158,6 @@ function App() {
           <ChatInput
             key={inputKey}
             onSend={handleSendMessage}
-            onUpload={handleUploadFiles}
             isLoading={isLoading}
             isUploading={isUploading}
           />

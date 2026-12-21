@@ -18,23 +18,24 @@ The chatbot in `basic-ai-chatbot/` is built end to end, including a paperclip fi
   - `frontend/public/favicon.svg` — small chat-bubble favicon linked from `index.html`.
   - Python package files are named `__init__.py` (the `context.md` tree's `init.py` is treated as shorthand for these).
 - Backend (`basic-ai-chatbot/backend/`):
-  - `requirements.txt`: `fastapi==0.168.4`, `uvicorn[standard]==0.58.0`, `httpx==0.29.0`, `python-dotenv==1.2.4`, `pydantic==2.14.4`, `python-multipart==0.0.37`.
-  - `app/config.py`: loads `backend/.env` and reads `AI_API_KEY`, `AI_API_URL`, `AI_MODEL`, `FRONTEND_ORIGIN` with safe defaults for optional vars.
-  - `app/schemas/chat.py`: `ChatRequest` (1–4000 chars, stripped, rejects blank) and `ChatResponse`.
-  - `app/schemas/upload.py`: `UploadResponse` (`message`).
-  - `app/services/ai_service.py`: HTTPX `AsyncClient` call to OpenAI-compatible Chat Completions endpoint; system prompt + user message only; explicit error mapping (see `AGENTS.md`).
-  - `app/routes/chat.py`: thin `POST /chat` handler delegated to `generate_reply`.
-  - `app/routes/uploads.py`: `POST /upload` multipart handler (`UploadFile`), saves to `backend/uploads/` (auto-created); sanitizes filename to basename, adds `_1`/`_2` suffixes for duplicates, 10 MB max, rejects empty files, cleans up partial files on error.
+  - `requirements.txt`: `fastapi==0.168.4`, `uvicorn[standard]==0.58.0`, `httpx==0.29.0`, `python-dotenv==1.2.4`, `pydantic==2.14.4`, `python-multipart==0.0.37`, `pymupdf==2.3`, `rapidocr==3.10.1`.
+  - `app/config.py`: defines `BASE_DIR` and `UPLOAD_DIR = BASE_DIR / "uploads"`, loads `backend/.env` and reads `AI_API_KEY`, `AI_API_URL`, `AI_MODEL`, `FRONTEND_ORIGIN` with safe defaults for optional vars.
+  - `app/schemas/chat.py`: `ChatRequest` (`message` 1–4000 chars, stripped, rejects blank; optional `files` list of safe basenames, max 20) and `ChatResponse`.
+  - `app/schemas/upload.py`: `UploadResponse` (`message`, `filename`).
+  - `app/services/pdf_service.py`: `extract_attached_files_text(files)` uses PyMuPDF to read `.pdf` files from `backend/uploads/` (safe basename check), extracts per-page digital text, and falls back to RapidOCR (`rapidocr`, lazy singleton, `Global.log_level: error`) on PyMuPDF-rendered 150 DPI PNG page images when a page has fewer than 20 characters of digital text (max 20 OCR pages); caps total at 30,000 characters; returns readable 400 errors for missing, unreadable, or text-less PDFs.
+  - `app/services/ai_service.py`: HTTPX `AsyncClient` call to OpenAI-compatible Chat Completions endpoint; system prompt + user message, with extracted PDF text prepended and `SYSTEM_PROMPT_WITH_FILES` when PDFs are attached; PDF extraction runs via `asyncio.to_thread` so OCR doesn't block the event loop; explicit error mapping (see `AGENTS.md`).
+  - `app/routes/chat.py`: thin `POST /chat` handler delegated to `generate_reply(request.message, request.files)`.
+  - `app/routes/uploads.py`: `POST /upload` multipart handler (`UploadFile`), saves to `backend/uploads/` (auto-created); sanitizes filename to basename, adds `_1`/`_2` suffixes for duplicates, 10 MB max, rejects empty files, cleans up partial files on error, returns saved `filename`.
   - `app/main.py`: FastAPI app, CORS for `FRONTEND_ORIGIN`, includes chat and uploads routers under `/api`.
   - `.env.example` template; local `.env` holds the user's Gemini key (gitignored); `.gitignore` covers `.env`, `venv/`, `uploads/`, `__pycache__/`.
 - Frontend (`basic-ai-chatbot/frontend/`):
   - React `19.3.1`, Vite `8.4.5`, `@vitejs/plugin-react` `6.3.1`; scripts `dev`, `build`, `preview`.
-  - `App.jsx`: in-memory `messages`, `isLoading`, `isUploading`, `inputKey`, `theme`; New Chat resets messages + input; Clear conversation clears transcript; buttons/send/upload disabled while chat is loading or files are uploading; header theme toggle (starts from `prefers-color-scheme`, no storage); `handleUploadFiles()` uploads selected files sequentially and appends success/error bubbles; shared `appendErrorMessage()` helper.
+  - `App.jsx`: in-memory `messages`, `isLoading`, `isUploading`, `inputKey`, `theme`; New Chat resets messages + input; Clear conversation clears transcript; buttons/send/upload disabled while chat is loading or files are uploading; header theme toggle (starts from `prefers-color-scheme`, no storage); `handleSendMessage(text, files)` uploads staged files sequentially and appends success/error bubbles, collects saved filenames, then sends any typed text plus those filenames to the AI; shared `appendErrorMessage()` helper.
   - `ChatWindow.jsx`: empty state, message list, 3-dot typing indicator bubble, auto-scroll to bottom.
   - `Message.jsx`: user-aligned right, assistant-aligned left, error bubble styling/role.
-  - `ChatInput.jsx`: auto-resizing textarea, Enter sends, Shift+Enter newline, IME guard, 4000 char max, hint text; paperclip upload button backed by a hidden `<input type="file" multiple>` that resets after selection.
-  - `chatService.js`: Fetch `POST {VITE_API_URL}/api/chat` and `POST {VITE_API_URL}/api/upload` (FormData `file`); maps network/non-OK/malformed responses to readable `Error`s.
-  - `App.css`: clean neutral/indigo chat layout; fixed-height column with input pinned at bottom; responsive mobile styles; reduced-motion support; light palette in `:root` and dark palette under `:root[data-theme='dark']` (all colors via variables, `color-scheme` set per theme); attach-button styling.
+  - `ChatInput.jsx`: auto-resizing textarea, Enter sends, Shift+Enter newline, IME guard, 4000 char max, hint text; paperclip button backed by a hidden `<input type="file" multiple>` stages files in `pendingFiles` as removable chips above the input row (name + formatted size); nothing uploads until Enter/Send, which calls `onSend(text, pendingFiles)` and clears the composer.
+  - `chatService.js`: Fetch `POST {VITE_API_URL}/api/chat` with `{ message, files }` and `POST {VITE_API_URL}/api/upload` (FormData `file`, returns `{ message, filename }`); maps network/non-OK/malformed responses to readable `Error`s.
+  - `App.css`: clean neutral/indigo chat layout; fixed-height column with input pinned at bottom; responsive mobile styles; reduced-motion support; light palette in `:root` and dark palette under `:root[data-theme='dark']` (all colors via variables, `color-scheme` set per theme); attach-button and attachment-chip styling.
 - Docs: `basic-ai-chatbot/README.md` (run steps, API/env reference and where each var is defined/read outside `.env`, troubleshooting), `AGENTS.md` and `Progress.md` here.
 - Root `requirements.txt` — forwards to `basic-ai-chatbot/backend/requirements.txt` with `-r`, so `pip install -r requirements.txt` works from the MotherGPT root while the backend file stays the single source of truth (it never needs manual syncing).
 - Root `.gitignore` — ignores `.env`/`.env.*` (keeps `!.env.example`), Python caches/venvs, `node_modules/`, `dist/`, `.vite/`, logs, `documents/` directories (including `basic-ai-chatbot/documents/` with local PDFs), `uploads/` directories (`basic-ai-chatbot/backend/uploads/`), and OS/editor files; nested `backend/.gitignore` and `frontend/.gitignore` still apply too.
@@ -44,18 +45,19 @@ The chatbot in `basic-ai-chatbot/` is built end to end, including a paperclip fi
 - **Local provider:** `backend/.env` uses Google Gemini through its OpenAI-compatible endpoint (`AI_API_URL=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`, `AI_MODEL=gemini-3.5-flash-lite`) with the user's Gemini API key. The key is only in the gitignored `.env` and is never printed or committed. Code defaults remain OpenAI (`gpt-4o-mini`).
 - **Why the model was changed:** the user's original `AI_MODEL=gemini-4-hydrogen` made Gemini return upstream HTTP 503 ("experiencing high demand"), which the backend surfaced as `502 {"detail":"The AI service returned an error (HTTP 503)."}`. `gemini-3.5-flash-lite` answered reliably and quickly in repeated direct tests.
 - **Provider interface:** the backend still speaks plain OpenAI-compatible Chat Completions over HTTPX (no SDK dependency); switching providers only requires `AI_API_URL`/`AI_MODEL`/`AI_API_KEY` in `backend/.env`.
-- **Stateless chat, stored uploads:** chat requests contain only a system prompt and the current user message; conversation lives only in React state. Uploaded files are persisted in `backend/uploads/` (per the user's upload requirement), gitignored, and are not sent to the AI.
-- **Upload rules:** one file per request (UI uploads selected files sequentially), 10 MB max per file, any file type, filename sanitized to a safe basename, duplicates saved as `name_1.ext`, `name_2.ext`, etc.; empty files rejected; partial files removed on error. Requires `python-multipart` for FastAPI form parsing.
+- **Stateless chat, stored uploads, PDF Q&A:** chat requests contain only a system prompt, the current user message, and optionally text extracted from attached PDFs; conversation lives only in React state. Uploaded files are persisted in `backend/uploads/` (per the user's upload requirement), gitignored. Non-PDF attachments are stored only and not sent to the AI.
+- **PDF extraction:** `pymupdf==2.3` (PyMuPDF) extracts digital text from attached `.pdf` files at chat time (max 30,000 chars across attachments); image-only/scanned pages fall back to OCR with `rapidocr==3.10.1` (PyMuPDF renders page pixmaps at 150 DPI, RapidOCR recognizes text; up to 20 OCR pages). The extracted text is included in the AI prompt. Missing, corrupt, or blank (no text even after OCR) PDFs return a readable 400 error shown in the chat. The user's sample PDFs in `basic-ai-chatbot/documents/` are scanned image-only files, so OCR is required for them.
+- **Upload rules:** files are staged as chips above the composer and uploaded only when Enter/Send is pressed (one request per file, sequentially); optional typed text is sent to the AI after the uploads finish, along with the saved filenames of successful uploads. 10 MB max per file, any file type, filename sanitized to a safe basename, duplicates saved as `name_1.ext`, `name_2.ext`, etc.; empty files rejected; partial files removed on error. Requires `python-multipart` for FastAPI form parsing.
 - **CORS:** single `FRONTEND_ORIGIN` (default `http://localhost:5173`) matching Vite's pinned port.
 - **Venv:** created with Windows Python so the user can run `venv\Scripts\activate` on their machine; it is local-only and ignored by git.
 
 ## Verification performed (2026-12-21)
 
-- `pip install -r requirements.txt` in Windows venv: success (resolved packages listed above); `python-multipart==0.0.37` installed for upload support.
+- `pip install -r requirements.txt` in Windows venv: success (resolved packages listed above); `python-multipart==0.0.37` installed for upload support; `pymupdf==2.3` installed for PDF text extraction; `rapidocr==3.10.1` installed (with transitive `onnxruntime`, `opencv-python-headless`, `Pillow`, `Shapely`, `pyclipper`, `omegaconf`, etc.) for OCR of scanned PDF pages.
 - Root `.gitignore` check with `git check-ignore -v`: root `.env`, `*.log`, `.vscode/settings.json` ignored; `basic-ai-chatbot/backend/.env.example` not ignored (correct); nested `.env`, `venv/`, `node_modules/`, `dist/`, `__pycache__/` still ignored.
-- Root `requirements.txt`: `basic-ai-chatbot/backend/venv/Scripts/python.exe -m pip install --dry-run -r requirements.txt` from the MotherGPT root resolved through the `-r` include and reported all six pinned backend requirements already satisfied.
+- Root `requirements.txt`: `basic-ai-chatbot/backend/venv/Scripts/python.exe -m pip install --dry-run -r requirements.txt` from the MotherGPT root resolved through the `-r` include and reported all pinned backend requirements already satisfied.
 - `npm install`: success, 21 packages audited, 0 vulnerabilities.
-- `npm run build`: success (Vite 8.4.5, 20 modules, JS ~224.4 kB / 70.2 kB gzip, CSS ~6.35 kB) after adding the upload button. `dist/` was removed after verification.
+- `npm run build`: success (Vite 8.4.5, 20 modules, JS ~225.35 kB / 70.5 kB gzip, CSS ~7.17 kB) after adding PDF Q&A wiring. `dist/` was removed after verification.
 - Dark mode dev-server check: running Vite server on 5173 served updated `src/App.jsx` containing the theme toggle (`Switch to dark mode`); no visual browser click-through was run.
 - Backend import/schema smoke check: `app.main:app` loads; OpenAPI contains `/api/chat` and `/api/upload`.
 - Upload endpoint live tests (Windows Python, port 8012, via `curl.exe`):
@@ -66,7 +68,23 @@ The chatbot in `basic-ai-chatbot/` is built end to end, including a paperclip fi
   - 11 MB file → 413 `{"detail":"The file is too large. Maximum size is 10 MB."}`; partial file removed.
   - Missing `file` field → 422 validation error.
   - `POST /api/chat` still returned 200 after adding the upload router/dependency.
-  - All temporary test files and uploaded test files were removed; `backend/uploads/` left empty.
+  - All temporary test files and uploaded test files were removed; `backend/uploads/` left empty at that point.
+- PDF Q&A live tests (Windows Python, port 8012, temp Uvicorn with real Gemini config; temp PDF generated with PyMuPDF containing "The secret code is BLUE-ORANGE-42. The project codename is MotherGPT."):
+  - PyMuPDF smoke test: `pymupdf.__version__` = `2.3`; create/write/read text PDF worked.
+  - Upload `secret.pdf` → 200 `{"message": "File uploaded successfully: secret.pdf", "filename": "secret.pdf"}`.
+  - `POST /api/chat` with `{"message": "What is the secret code mentioned in the PDF? Answer in one short sentence.", "files": ["secret.pdf"]}` → 200 `{"reply": "The secret code mentioned in the PDF is BLUE-ORANGE-42."}` (real Gemini used the extracted PDF text).
+  - Missing attached file (`does-not-exist.pdf`) → 400 `{"detail": "Attached file not found: does-not-exist.pdf."}`.
+  - Unsafe filename (`../secret.pdf`) → 422 validation error.
+  - Normal chat without files → 200 `{"reply": "OK."}`.
+  - Blank/image-only PDF (`blank.pdf`) → 400 `{"detail": "No readable text was found in the PDF file: blank.pdf."}`.
+  - Non-PDF attachment (`note.txt`) → upload 200; chat with that filename ignored it for answering and returned 200 `{"reply": "OK."}`.
+  - All temporary PDFs/txt and uploaded test files were deleted; test server on 8012 stopped. (`backend/uploads/` currently holds three user-uploaded screenshot files from manual browser testing, left untouched.)
+- Scanned-PDF OCR verification (2026-12-22):
+  - Confirmed `CaseSummary_Fortis.pdf` (2 pages) and `LAMA_Discharge_Fortis.pdf` (10 pages) in `basic-ai-chatbot/documents/` have 0 characters of digital text with PyMuPDF (`get_text`), so plain extraction previously returned no readable text.
+  - Direct extraction via `pdf_service.extract_attached_files_text` on temporary copies in `backend/uploads/`: `CaseSummary_Fortis.pdf` → 5,244 chars in ~12.4 s; `LAMA_Discharge_Fortis.pdf` → 22,016 chars (all 10 pages, not truncated) in ~57.3 s; key fields (patient name, age, gender, LAMA/discharge) extracted.
+  - Blank page PDF → 400 `No readable text was found in the PDF file: ...` after OCR returns nothing.
+  - Live end-to-end on temp Uvicorn port 8012 with real Gemini: uploaded scanned `CaseSummary_Fortis.pdf` → 200; `POST /api/chat` asking "What is the patient name, age, and gender? Answer in one short sentence." with that filename → 200 in ~16.4 s, reply: `The patient is Mrs. Neelam Sharma, a 48-year-old female.`
+  - Temp uploaded copy and blank test PDF deleted; test server on 8012 stopped.
 - Live Uvicorn tests (Windows Python, port 8011/8012/8013, via `curl.exe`):
   - Empty `AI_API_KEY` → HTTP 503 `{"detail":"AI service is not configured. Set AI_API_KEY in backend/.env and restart the server."}`.
   - Blank message `"   "` → HTTP 422 validation error.
@@ -87,12 +105,13 @@ The chatbot in `basic-ai-chatbot/` is built end to end, including a paperclip fi
 
 ## Not verified / pending
 
-- **Visual/manual browser interaction:** live backend calls verified via `curl.exe`; no real-browser click-through (send, loading dots, New Chat/Clear, upload button/file picker) was run.
+- **Visual/manual browser interaction:** live backend calls verified via `curl.exe`/HTTPX; no real-browser click-through run by the agent (user manually uploaded three screenshots via the UI, so the upload button flow has been exercised in a browser). PDF Q&A end-to-end was verified via the API with real Gemini on both digital-text and scanned/image-only PDFs.
+- **Scanned-PDF latency:** OCR takes several seconds per page (about 57 s for the 10-page scanned discharge summary). Extraction is re-run on each question about the same attachment (no caching). If this becomes slow in use, consider caching extracted text by filename/mtime in memory.
 - **30-second upstream timeout (504 path):** handled in code but not triggered live to avoid a 30 s test; logic mirrors the verified `httpx.TimeoutException` branch. Could be exercised with a slow mock if the handler is changed.
 - **Gemini model availability:** free-tier models can return transient upstream 503 high-demand or 429 quota errors; if that happens, switch `AI_MODEL` in `backend/.env` to another available model and reload/restart the backend.
 
 ## Suggested next steps
 
-1. Start backend and frontend per `README.md`, refresh `http://localhost:5173`, send a live question, and try the paperclip upload button.
+1. Start/restart backend and frontend per `README.md`, refresh `http://localhost:5173`, attach a PDF (scanned or text-based) plus a question, and press Enter to confirm the AI answer uses the PDF content. Scanned PDFs take longer due to OCR.
 2. If Gemini returns a high-demand/quota error, set `AI_MODEL` in `basic-ai-chatbot/backend/.env` to another working model (e.g. test with a direct request) and reload/restart Uvicorn.
-3. Only if requirements expand (for example, sending uploaded files to the AI for analysis): keep AI logic in `services/ai_service.py`, avoid adding persistence/auth/databases unless explicitly asked, and update this file + `AGENTS.md` + `README.md`.
+3. Only if requirements expand (for example, caching OCR text for repeated questions or supporting more file types): keep AI logic in `services/ai_service.py`, extraction/OCR in `services/pdf_service.py`, avoid adding persistence/auth/databases unless explicitly asked, and update this file + `AGENTS.md` + `README.md`.

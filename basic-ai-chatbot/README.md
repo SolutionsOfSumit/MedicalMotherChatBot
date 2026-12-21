@@ -3,10 +3,10 @@
 A minimal, stateless AI chatbot.
 
 - **Frontend:** React + Vite (JavaScript, plain CSS, Fetch API)
-- **Backend:** Python + FastAPI (Uvicorn, HTTPX, python-dotenv, Pydantic, python-multipart)
+- **Backend:** Python + FastAPI (Uvicorn, HTTPX, python-dotenv, Pydantic, python-multipart, PyMuPDF, RapidOCR)
 - **AI provider:** any OpenAI-compatible Chat Completions API (OpenAI by default)
 
-The browser sends a question to `POST /api/chat`. The FastAPI backend calls the external AI API with HTTPX and returns the reply. Files selected with the paperclip button are sent to `POST /api/upload` and saved in `backend/uploads/`. The conversation itself lives only in React state and disappears on refresh; each question is answered independently (previous messages are not sent to the AI).
+The browser sends a question to `POST /api/chat`. The FastAPI backend calls the external AI API with HTTPX and returns the reply. Files selected with the paperclip button are staged above the input box and sent to `POST /api/upload` only when you press Enter/Send; they are saved in `backend/uploads/`. When a question is submitted together with a PDF attachment, the backend extracts the PDF text with PyMuPDF (using RapidOCR for scanned/image-only pages) and includes it in the prompt to the AI. The conversation itself lives only in React state and disappears on refresh; each question is answered independently (previous messages are not sent to the AI).
 
 ## Project structure
 
@@ -23,7 +23,8 @@ basic-ai-chatbot/
 │   │   │   └── uploads.py     # POST /api/upload
 │   │   ├── services/
 │   │   │   ├── __init__.py
-│   │   │   └── ai_service.py  # HTTPX call to the AI API
+│   │   │   ├── ai_service.py  # HTTPX call to the AI API
+│   │   │   └── pdf_service.py # PyMuPDF text extraction + OCR fallback for scanned PDFs
 │   │   └── schemas/
 │   │       ├── __init__.py
 │   │       ├── chat.py        # Pydantic request/response models
@@ -71,11 +72,11 @@ basic-ai-chatbot/
 
 ### Local backend endpoints
 
-- **`POST /api/chat`** — JSON body `{ "message": "..." }` (1–4000 chars), returns `{ "reply": "..." }`.
-- **`POST /api/upload`** — multipart form field `file` (one or more files can be selected in the UI; each is sent in its own request).
+- **`POST /api/chat`** — JSON body `{ "message": "...", "files": ["saved-name.pdf"] }` (`message` 1–4000 chars; `files` optional, max 20 saved filenames from `/api/upload`), returns `{ "reply": "..." }`. If PDF files are listed, their text is extracted with PyMuPDF (up to 30,000 characters total across the attached PDFs) and included in the prompt to the AI; non-PDF attachments are ignored for answering. Pages without selectable text (scanned/image-only pages) are OCR'd with RapidOCR on PyMuPDF-rendered page images (up to 20 OCR pages), which can take longer (roughly a few seconds per page).
+- **`POST /api/upload`** — multipart form field `file` (files selected in the UI are staged above the input and sent one per request when you press Enter/Send).
   - Saves files to `basic-ai-chatbot/backend/uploads/` (created automatically, gitignored). Filenames are sanitized; duplicates get `_1`, `_2`, ... suffixes. Max size is 10 MB per file.
-  - Success: `200 { "message": "File uploaded successfully: <saved-name>" }`. Errors use FastAPI's `{ "detail": "..." }` with 400 (empty/invalid name), 413 (too large), 422 (missing file), or 500 (save failure).
-  - Uploaded files are only stored; they are not sent to the AI.
+  - Success: `200 { "message": "File uploaded successfully: <saved-name>", "filename": "<saved-name>" }`. Errors use FastAPI's `{ "detail": "..." }` with 400 (empty/invalid name), 413 (too large), 422 (missing file), or 500 (save failure).
+  - Uploaded files are stored; PDF text is extracted only when a question is submitted with the attachment. Image-only/scanned pages are OCR'd automatically; if no text can be extracted even after OCR (for example, a blank PDF), the endpoint returns a 400 error (`No readable text was found...`).
 
 ### Backend environment variables
 
@@ -186,7 +187,9 @@ Open `http://localhost:5173` in your browser. Vite is configured to always use p
 ### 3. Use the chatbot
 
 - Type a question and press **Enter** (or click **Send**). Use **Shift + Enter** for a new line.
-- Click the paperclip button to upload one or more files. Each file is saved on the backend and a success or error message appears in the conversation.
+- Click the paperclip button to attach one or more files. Attached files appear as chips above the input box; you can remove them, add more, and type an optional message. Nothing is uploaded until you press **Enter** or **Send**.
+- When you submit with attachments, each file is uploaded and a success or error message appears in the conversation. If you also typed a message, it is sent to the AI after the uploads finish; any attached PDFs are read with PyMuPDF (with OCR for scanned pages) so the AI can answer your question using their content. Scanned PDFs take longer because each page is OCR'd.
+- Attaching a PDF without typing a question only uploads/stores the file (no AI call). Non-PDF attachments are stored but not read for answering.
 - A typing indicator appears while the AI response is loading.
 - **New Chat** clears the conversation and the input box and focuses the input.
 - **Clear conversation** empties the conversation.
@@ -211,13 +214,17 @@ npm run preview
 | Frontend shows "Cannot reach the server..." | The backend is not running at `http://localhost:8000`. Start it, or set `VITE_API_URL` in `frontend/.env.local` to the correct URL and restart `npm run dev`. |
 | Upload fails with "The file is too large..." | Each file must be 10 MB or smaller. |
 | Upload fails with "The uploaded file is empty." or "invalid name" | Select a non-empty file with a normal filename. |
-| Backend fails to start with a `python-multipart` error | Reinstall backend dependencies: `pip install -r requirements.txt` (in `backend/` or the repo root). |
+| Chat with a PDF shows "No readable text was found in the PDF file..." | The PDF has no extractable text even after OCR (for example, a blank page or an unreadable scan). Use a clearer PDF or one with selectable text. |
+| Chat with a PDF shows "Could not read the PDF file..." or "Attached file not found..." | The file is corrupt, password-protected, or no longer in `backend/uploads/`. Re-attach and upload it again. |
+| Scanned PDF answers take a long time | Image-only PDF pages are OCR'd with RapidOCR (up to 20 pages, 30,000 extracted characters), which takes a few seconds per page. |
+| Backend fails to start with a `python-multipart`, `pymupdf`, or `rapidocr` error | Reinstall backend dependencies: `pip install -r requirements.txt` (in `backend/` or the repo root). |
 | Browser console reports a CORS error | Make sure you opened the app at `http://localhost:5173` (not `127.0.0.1` or another port) or update `FRONTEND_ORIGIN` in `backend/.env` and restart Uvicorn. |
 | Port 5173 is already in use | Vite is set to fail instead of switching ports so CORS stays correct. Free port 5173, or change `server.port` in `frontend/vite.config.js` and `FRONTEND_ORIGIN` in `backend/.env` together. |
 
 ## Behaviour notes
 
 - Request limit: 1 to 4000 characters per message.
-- Upload limit: 10 MB per file, any file type; files are stored in `backend/uploads/` and are not analyzed by the AI. Filename is sanitized and de-duplicated; uploads are ignored by git.
+- Upload limit: 10 MB per file, any file type; files are staged in the composer and stored in `backend/uploads/` only when submitted. Filename is sanitized and de-duplicated; uploads are ignored by git.
+- PDF answering: when a question is submitted with PDF attachments, `backend/app/services/pdf_service.py` extracts digital text with PyMuPDF and falls back to OCR with RapidOCR for image-only pages (30,000-character cap across attached PDFs, up to 20 OCR pages at 150 DPI); `ai_service.py` includes the text in the prompt. Missing/corrupt/empty-text PDFs return a readable 400 error shown in the chat.
 - The backend times out AI API calls after 30 seconds and returns a readable error message instead of crashing.
 - No database, authentication, chat history, RAG, agents, or local LLM hosting is used.

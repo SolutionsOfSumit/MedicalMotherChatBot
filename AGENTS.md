@@ -13,7 +13,7 @@ This file is the first thing a new agent should read in this folder, together wi
 
 `basic-ai-chatbot/` contains the complete project:
 
-- `backend/` — Python 3.13 / FastAPI API (`POST /api/chat`, `POST /api/upload`; uploads saved to `backend/uploads/`).
+- `backend/` — Python 3.13 / FastAPI API (`POST /api/chat`, `POST /api/upload`; uploads saved to `backend/uploads/`; attached PDFs read with PyMuPDF, with RapidOCR fallback for scanned pages).
 - `frontend/` — React 19 + Vite 8 single-page chat UI (plain CSS, Fetch API).
 - `README.md` — step-by-step local setup and API/env documentation.
 
@@ -26,25 +26,30 @@ The project root also has `requirements.txt`, which only contains `-r basic-ai-c
 ```
 Browser (React state only, no storage)
   App.jsx -> sendMessage() in frontend/src/services/chatService.js
-  fetch POST ${VITE_API_URL:-http://localhost:8000}/api/chat  { "message": "..." }
+  fetch POST ${VITE_API_URL:-http://localhost:8000}/api/chat  { "message": "...", "files": ["saved.pdf"] }
     -> backend/app/main.py (CORS for FRONTEND_ORIGIN)
     -> backend/app/routes/chat.py (POST /api/chat)
-    -> backend/app/schemas/chat.py (ChatRequest: 1-4000 chars, trimmed, non-blank)
-    -> backend/app/services/ai_service.py (HTTPX POST to AI_API_URL)
+    -> backend/app/schemas/chat.py (ChatRequest: 1-4000 chars, trimmed, non-blank; files optional safe basenames, max 20)
+    -> backend/app/services/ai_service.py
+       -> backend/app/services/pdf_service.py (PyMuPDF extracts text from attached PDFs in backend/uploads/)
+    -> HTTPX POST to AI_API_URL (PDF text + question in user content)
     -> external OpenAI-compatible Chat Completions API
   <- { "reply": "..." }  -> assistant bubble, or error bubble from thrown Error
 
 Upload flow:
-  ChatInput paperclip button -> hidden file input (multiple) -> App.handleUploadFiles()
-  uploadFile() in frontend/src/services/chatService.js
-  fetch POST ${VITE_API_URL:-http://localhost:8000}/api/upload  FormData field "file"
-    -> backend/app/routes/uploads.py (POST /api/upload)
-    -> saves to backend/uploads/<sanitized unique name> (max 10 MB, dir auto-created, gitignored)
-  <- { "message": "File uploaded successfully: <name>" } -> assistant bubble, or error bubble
+  ChatInput paperclip button -> hidden file input (multiple) -> staged as removable chips above input (pendingFiles state, no upload yet)
+  Enter/Send -> App.handleSendMessage(text, files)
+    -> uploadFile() in frontend/src/services/chatService.js for each staged file
+    -> fetch POST ${VITE_API_URL:-http://localhost:8000}/api/upload  FormData field "file"
+      -> backend/app/routes/uploads.py (POST /api/upload)
+      -> saves to backend/uploads/<sanitized unique name> (max 10 MB, dir auto-created, gitignored)
+    <- { "message": "File uploaded successfully: <name>", "filename": "<name>" } -> assistant bubble, or error bubble
+  -> if text was also typed, sendMessage(text, uploadedFilenames) -> user bubble, then AI reply after uploads finish
 ```
 
-- Chat requests send only a system prompt plus the current user message. No prior messages, no database, no browser storage.
-- **Uploads:** `backend/app/routes/uploads.py` handles one file per request; `ChatInput` supports selecting multiple files and `App.handleUploadFiles()` uploads them sequentially, appending a success or error bubble for each. Filenames are reduced to a safe basename (`_safe_filename`), duplicates get `_1`, `_2`, ... (`_unique_destination`), max 10 MB per file, empty files rejected. Files are only stored in `backend/uploads/` and are not sent to the AI. `python-multipart` is required by FastAPI for multipart form parsing.
+- Chat requests send a system prompt plus the current user message, optionally with text extracted from attached PDFs. No prior messages, no database, no browser storage.
+- **Uploads:** `backend/app/routes/uploads.py` handles one file per request; `ChatInput` stages selected files in `pendingFiles` and only submits them on Enter/Send, and `App.handleSendMessage(text, files)` uploads them sequentially, appending a success or error bubble for each, then sends any typed text (with the saved filenames of successful uploads) to the AI. Filenames are reduced to a safe basename (`_safe_filename`), duplicates get `_1`, `_2`, ... (`_unique_destination`), max 10 MB per file, empty files rejected. `python-multipart` is required by FastAPI for multipart form parsing.
+- **PDF extraction:** `backend/app/services/pdf_service.py` uses PyMuPDF (`pymupdf`) to extract digital text from `.pdf` attachments found in `backend/uploads/` (safe basenames only), capped at 30,000 characters total across attached PDFs. Pages with fewer than 20 characters of digital text are OCR'd with RapidOCR (`rapidocr`) on PyMuPDF-rendered 150 DPI page images (max 20 OCR pages); the OCR engine is a lazy module singleton and OCR errors fall back to digital text. Non-PDF files are stored only and ignored for answering. `ai_service.py` runs extraction via `asyncio.to_thread(...)` so OCR does not block the event loop, then uses `SYSTEM_PROMPT_WITH_FILES` and prepends `Attached PDF content: ... User question: ...` to the user message when text is present. Scanned PDFs take several seconds per page (a 10-page scan took ~57 s locally).
 - `backend/app/config.py` loads `backend/.env` via `python-dotenv` and exposes `AI_API_KEY`, `AI_API_URL`, `AI_MODEL`, `FRONTEND_ORIGIN` (with defaults when unset/blank, except `AI_API_KEY`).
 - AI calls and upstream error mapping live only in `backend/app/services/ai_service.py`; route handlers stay thin.
 - Frontend error handling: `chatService.js` turns network errors, non-2xx `detail` responses, and malformed payloads into `Error` messages that `App.jsx` renders as error bubbles.
@@ -61,13 +66,16 @@ Upload flow:
 | Other upstream error | 502 with upstream status code |
 | Invalid JSON / missing `choices[0].message.content` | 502 "unexpected response" |
 | Empty or non-string content | 502 "empty response" |
-| Invalid request body | FastAPI 422 (Pydantic) |
+| Invalid request body (bad message or unsafe/too many `files`) | FastAPI 422 (Pydantic) |
+| Attached file not found in `backend/uploads/` | 400 "Attached file not found: <name>." |
+| PDF unreadable/corrupt | 400 "Could not read the PDF file: <name>." |
+| PDF has no extractable text even after OCR | 400 "No readable text was found in the PDF file: <name>." |
 
 ### Upload endpoint (`uploads.py`)
 
 | Condition | Backend response |
 | --- | --- |
-| Saved successfully | 200 `{"message": "File uploaded successfully: <saved-name>"}` |
+| Saved successfully | 200 `{"message": "File uploaded successfully: <saved-name>", "filename": "<saved-name>"}` |
 | Empty file | 400 "The uploaded file is empty." |
 | Missing/invalid filename after sanitizing | 400 "The uploaded file has an invalid name." |
 | File over 10 MB | 413 "The file is too large. Maximum size is 10 MB." |
@@ -80,8 +88,8 @@ Upload flow:
 - **Dark mode:** `theme` starts from the OS `prefers-color-scheme` (light fallback), a header toggle button switches it, and a `useEffect` sets `document.documentElement.dataset.theme`. `App.css` keeps all colors in `:root` variables and overrides them under `:root[data-theme='dark']` (including `color-scheme: dark`). Preference is session-only by design; it resets on refresh.
 - **New Chat** clears `messages` and bumps `inputKey` to remount `ChatInput` (clears draft and refocuses). **Clear conversation** only clears `messages`. Both action buttons, Send, and the upload button are disabled while `isLoading` or `isUploading` is true to avoid in-flight response races.
 - `ChatWindow.jsx` shows empty state, message list, typing indicator bubble (`isLoading`), and scrolls to bottom via `scrollIntoView`.
-- `ChatInput.jsx` is a controlled textarea (max 4000 chars) with auto-resize, Enter to send, Shift+Enter for newline, IME-composition guard, plus a paperclip attach button (`📎`, `⏳` while uploading) backed by a hidden `<input type="file" multiple>`; selecting files resets the input so the same file can be chosen again.
-- `chatService.js` reads `import.meta.env.VITE_API_URL` (optional, default `http://localhost:8000`) and strips trailing slashes; exports `sendMessage()` (`POST /api/chat`) and `uploadFile()` (`POST /api/upload`, `FormData` with field `file`, no manual `Content-Type`). Both map network/non-OK/malformed responses to readable `Error`s rendered as error bubbles.
+- `ChatInput.jsx` is a controlled textarea (max 4000 chars) with auto-resize, Enter to send, Shift+Enter for newline, IME-composition guard, plus a paperclip attach button (`📎`, `⏳` while uploading) backed by a hidden `<input type="file" multiple>`. Selected files are kept in local `pendingFiles` state and rendered as removable chips (name + formatted size) above the input row; selecting files resets the hidden input and focuses the textarea. Nothing is uploaded until submit, when `onSend(text, pendingFiles)` is called and the composer clears. Enter also submits when only attachments are staged.
+- `chatService.js` reads `import.meta.env.VITE_API_URL` (optional, default `http://localhost:8000`) and strips trailing slashes; exports `sendMessage(message, files)` (`POST /api/chat` with `{ message, files }`) and `uploadFile()` (`POST /api/upload`, `FormData` with field `file`, no manual `Content-Type`; returns `{ message, filename }`). Both map network/non-OK/malformed responses to readable `Error`s rendered as error bubbles. `App.handleSendMessage` collects `filename`s from successful uploads and passes them to `sendMessage` when text was also typed.
 - `vite.config.js` pins port `5173` with `strictPort: true` so it matches backend default `FRONTEND_ORIGIN`. If you change the port/config, update `FRONTEND_ORIGIN`/`VITE_API_URL` docs too.
 - No icon/animation libraries; CSS uses plain variables in `App.css` with a small pulse animation for the loading dots and a `prefers-reduced-motion` fallback.
 
@@ -92,11 +100,12 @@ Upload flow:
 - Do not move AI API logic into FastAPI route handlers.
 - Frontend and backend stay independent; communication is only via the REST endpoint.
 - Follow basic Python and React best practices; handle errors explicitly.
-- Do not install dependencies without a reason. Backend direct deps are exactly the six in `basic-ai-chatbot/backend/requirements.txt` (`fastapi`, `uvicorn[standard]`, `httpx`, `python-dotenv`, `pydantic`, `python-multipart`); frontend adds only React, Vite, and the React Vite plugin.
+- Do not install dependencies without a reason. Backend direct deps are exactly the eight in `basic-ai-chatbot/backend/requirements.txt` (`fastapi`, `uvicorn[standard]`, `httpx`, `python-dotenv`, `pydantic`, `python-multipart`, `pymupdf`, `rapidocr`); frontend adds only React, Vite, and the React Vite plugin. `rapidocr` brings transitive OCR/image packages (`onnxruntime`, `opencv-python-headless`, `Pillow`, `Shapely`, etc.) and bundles its ONNX models in the wheel.
 - **Keep requirements updated every time:** whenever a backend dependency is added, removed, or upgraded, update `basic-ai-chatbot/backend/requirements.txt` (pinned versions) and reinstall it. The root `requirements.txt` includes that file, so it updates automatically — do not duplicate the package list there.
 - Keep `README.md` accurate about APIs/env variables and where they live **other than `.env`** (`.env.example`, `app/config.py`, `app/main.py`, `chatService.js`).
 - Never put a real API key in `.env.example`, docs, source, or commits. `backend/.env` is gitignored and currently holds the user's Google Gemini API key (never copy or print it).
 - **Current local provider config (in `backend/.env`):** Google Gemini via its OpenAI-compatible endpoint (`AI_API_URL=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`) with `AI_MODEL=gemini-3.5-flash-lite`. The code defaults in `app/config.py` remain OpenAI. Other Gemini models tested on 2026-12-21: `gemini-4-hydrogen` and `gemini-4-helium` intermittently returned upstream HTTP 503 high-demand; `gemini-2.5-flash`/`gemini-2.5-flash-lite`/`gemini-4-argon` returned 404 (no longer available to new users); `gemini-4-carbon`/`gemini-4-neon`/`gemini-3.1-pro-preview`/`gemini-pro-latest` returned 429 quota errors.
+- **PDF OCR note:** The user's sample PDFs in `basic-ai-chatbot/documents/` (`CaseSummary_Fortis.pdf`, `LAMA_Discharge_Fortis.pdf`) are scanned image-only PDFs (0 chars of digital text), so the RapidOCR fallback is required for them. `rapidocr` is configured with `Global.log_level: error` to keep its logs quiet; models are bundled locally, no network download at runtime.
 
 ## Local tooling in this environment (WSL2 on Windows)
 
