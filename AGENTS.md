@@ -1,0 +1,124 @@
+# AGENTS.md — MotherGPT handover guide
+
+This file is the first thing a new agent should read in this folder, together with `Progress.md` and `context.md`.
+
+## Read order
+
+1. `context.md` — original requirements for the project.
+2. `Progress.md` — current state, decisions made, what was verified, and what is left.
+3. `basic-ai-chatbot/README.md` — user-facing setup and environment variable reference.
+4. This file — architecture, rules, and environment gotchas.
+
+## Deliverable
+
+`basic-ai-chatbot/` contains the complete project:
+
+- `backend/` — Python 3.13 / FastAPI stateless API (`POST /api/chat`).
+- `frontend/` — React 19 + Vite 8 single-page chat UI (plain CSS, Fetch API).
+- `README.md` — step-by-step local setup and API/env documentation.
+
+The rest of `/mnt/c/Users/Sumit` is the Windows user profile tracked (untracked) by a root git repo. **Never run `git add -A`, `git commit`, `git clean`, or `git checkout .` from `/mnt/c/Users/Sumit`.** The `MotherGPT/` folder itself has its own git repo (`.git`, branch `master`, no commits yet) with a root `.gitignore`; scope any git operations explicitly to `MotherGPT/` or `basic-ai-chatbot/` and never commit the real `.env`.
+
+The project root also has `requirements.txt`, which only contains `-r basic-ai-chatbot/backend/requirements.txt`. It is a convenience entry point so `pip install -r requirements.txt` works from the repo root; the pinned list in `basic-ai-chatbot/backend/requirements.txt` stays the single source of truth and the root file follows it automatically.
+
+## Architecture and data flow
+
+```
+Browser (React state only, no storage)
+  App.jsx -> sendMessage() in frontend/src/services/chatService.js
+  fetch POST ${VITE_API_URL:-http://localhost:8000}/api/chat  { "message": "..." }
+    -> backend/app/main.py (CORS for FRONTEND_ORIGIN)
+    -> backend/app/routes/chat.py (POST /api/chat)
+    -> backend/app/schemas/chat.py (ChatRequest: 1-4000 chars, trimmed, non-blank)
+    -> backend/app/services/ai_service.py (HTTPX POST to AI_API_URL)
+    -> external OpenAI-compatible Chat Completions API
+  <- { "reply": "..." }  -> assistant bubble, or error bubble from thrown Error
+```
+
+- Each request sends only a system prompt plus the current user message. No prior messages, no database, no files, no browser storage.
+- `backend/app/config.py` loads `backend/.env` via `python-dotenv` and exposes `AI_API_KEY`, `AI_API_URL`, `AI_MODEL`, `FRONTEND_ORIGIN` (with defaults when unset/blank, except `AI_API_KEY`).
+- AI calls and upstream error mapping live only in `backend/app/services/ai_service.py`; route handlers stay thin.
+- Frontend error handling: `chatService.js` turns network errors, non-2xx `detail` responses, and malformed payloads into `Error` messages that `App.jsx` renders as error bubbles.
+
+### Error mapping in `ai_service.py`
+
+| Condition | Backend response |
+| --- | --- |
+| `AI_API_KEY` empty | 503 with setup hint |
+| HTTPX timeout (30 s total, 10 s connect) | 504 |
+| HTTPX connection/request error | 502 "Could not reach the AI service..." |
+| Upstream 401/403 | 502 "rejected the API key" |
+| Upstream 429 | 502 "rate-limited or out of quota" |
+| Other upstream error | 502 with upstream status code |
+| Invalid JSON / missing `choices[0].message.content` | 502 "unexpected response" |
+| Empty or non-string content | 502 "empty response" |
+| Invalid request body | FastAPI 422 (Pydantic) |
+
+## Frontend notes
+
+- State lives entirely in `App.jsx`: `messages`, `isLoading`, `inputKey`, `theme`. No `localStorage`/`sessionStorage`.
+- **Dark mode:** `theme` starts from the OS `prefers-color-scheme` (light fallback), a header toggle button switches it, and a `useEffect` sets `document.documentElement.dataset.theme`. `App.css` keeps all colors in `:root` variables and overrides them under `:root[data-theme='dark']` (including `color-scheme: dark`). Preference is session-only by design; it resets on refresh.
+- **New Chat** clears `messages` and bumps `inputKey` to remount `ChatInput` (clears draft and refocuses). **Clear conversation** only clears `messages`. Both action buttons and Send are disabled while `isLoading` is true to avoid in-flight response races.
+- `ChatWindow.jsx` shows empty state, message list, typing indicator bubble (`isLoading`), and scrolls to bottom via `scrollIntoView`.
+- `ChatInput.jsx` is a controlled textarea (max 4000 chars) with auto-resize, Enter to send, Shift+Enter for newline, IME-composition guard.
+- `chatService.js` reads `import.meta.env.VITE_API_URL` (optional, default `http://localhost:8000`) and strips trailing slashes.
+- `vite.config.js` pins port `5173` with `strictPort: true` so it matches backend default `FRONTEND_ORIGIN`. If you change the port/config, update `FRONTEND_ORIGIN`/`VITE_API_URL` docs too.
+- No icon/animation libraries; CSS uses plain variables in `App.css` with a small pulse animation for the loading dots and a `prefers-reduced-motion` fallback.
+
+## Project rules (from `context.md` — keep following these)
+
+- Basic chatbot only; do not overengineer; no unnecessary abstractions, files, or folders.
+- Do not add a database, chat-history persistence, authentication, RAG, embeddings, vector DBs, agents, MCP, or locally hosted LLMs.
+- Do not move AI API logic into FastAPI route handlers.
+- Frontend and backend stay independent; communication is only via the REST endpoint.
+- Follow basic Python and React best practices; handle errors explicitly.
+- Do not install dependencies without a reason. Backend direct deps are exactly the five in `basic-ai-chatbot/backend/requirements.txt`; frontend adds only React, Vite, and the React Vite plugin.
+- **Keep requirements updated every time:** whenever a backend dependency is added, removed, or upgraded, update `basic-ai-chatbot/backend/requirements.txt` (pinned versions) and reinstall it. The root `requirements.txt` includes that file, so it updates automatically — do not duplicate the package list there.
+- Keep `README.md` accurate about APIs/env variables and where they live **other than `.env`** (`.env.example`, `app/config.py`, `app/main.py`, `chatService.js`).
+- Never put a real API key in `.env.example`, docs, source, or commits. `backend/.env` is gitignored and currently holds the user's Google Gemini API key (never copy or print it).
+- **Current local provider config (in `backend/.env`):** Google Gemini via its OpenAI-compatible endpoint (`AI_API_URL=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`) with `AI_MODEL=gemini-3.5-flash-lite`. The code defaults in `app/config.py` remain OpenAI. Other Gemini models tested on 2026-12-21: `gemini-4-hydrogen` and `gemini-4-helium` intermittently returned upstream HTTP 503 high-demand; `gemini-2.5-flash`/`gemini-2.5-flash-lite`/`gemini-4-argon` returned 404 (no longer available to new users); `gemini-4-carbon`/`gemini-4-neon`/`gemini-3.1-pro-preview`/`gemini-pro-latest` returned 429 quota errors.
+
+## Local tooling in this environment (WSL2 on Windows)
+
+- Repo files live on the Windows drive: `/mnt/c/Users/Sumit/Desktop/MotherGPT`, visible to Windows Python/Node as `C:\Users\Sumit\Desktop\MotherGPT`.
+- `basic-ai-chatbot/backend/venv` was created with **Windows Python 3.13.9** (`python.exe -m venv venv`). It contains `venv/Scripts/python.exe` and `pip.exe` (not `bin/`). Run backend commands with `venv/Scripts/python.exe -m ...` from WSL, or after activating in Windows PowerShell/cmd.
+- Bare `node`/`python` are not on WSL PATH. `node.exe`, `python.exe`, `npm`, `npx`, `curl.exe`, `netstat.exe`, `taskkill.exe` work from WSL.
+- Windows processes use Windows networking. A server bound to `127.0.0.1` by Windows Python is **not** reachable from WSL `curl`; use `curl.exe` (Windows curl) for testing. Check `/tmp/opencode` logs if needed.
+- To pass environment overrides to a Windows executable launched from WSL, list them in `WSLENV`, e.g.:
+  `WSLENV=AI_API_KEY:AI_API_URL:AI_MODEL AI_API_KEY=test AI_API_URL=http://127.0.0.1:9011/v1/chat/completions venv/Scripts/python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8012`
+  (`load_dotenv` does not override process env vars.)
+- Starting `npm run dev` from WSL spawns a Windows `node.exe`; killing the WSL shell job may leave it alive. Find the listener with `netstat.exe -ano | grep :5173` and stop it with `taskkill.exe /PID <pid> /T /F`. Do not kill unrelated `node.exe`/`python.exe` processes.
+- `MotherGPT/.gitignore` covers `.env`/`.env.*` (with `!.env.example`), Python caches/venvs (`__pycache__/`, `venv/`, etc.), Node/build output (`node_modules/`, `dist/`, `.vite/`, logs), and OS/editor files. The nested `backend/.gitignore` and `frontend/.gitignore` remain as a second layer. The outer Windows user-profile repo still has no `.gitignore`.
+
+## Useful commands
+
+Run from the repo root (`MotherGPT/`):
+
+```bash
+basic-ai-chatbot/backend/venv/Scripts/python.exe -m pip install -r requirements.txt
+```
+
+Run from `basic-ai-chatbot/backend`:
+
+```bash
+venv/Scripts/python.exe -m pip install -r requirements.txt
+venv/Scripts/python.exe -c "from app.main import app; print(list(app.openapi()['paths']))"
+venv/Scripts/python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+Run from `basic-ai-chatbot/frontend`:
+
+```bash
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # verifies JSX/CSS production bundle
+```
+
+See `Progress.md` for the exact verification already performed (including mock AI server checks) so you do not need to repeat all of it unless code changes.
+
+## Handover protocol
+
+- After any meaningful change, update `Progress.md` (what changed, why, verification results, remaining work) and keep this `AGENTS.md` and `basic-ai-chatbot/README.md` in sync with the code.
+- Whenever dependencies change, update `basic-ai-chatbot/backend/requirements.txt` (the root `requirements.txt` follows it) and record the change in `Progress.md`.
+- Keep `context.md` unmodified unless the user changes requirements.
+- Before finishing, remove temporary test servers/files and `frontend/dist` build output if not needed; do not leave background processes running.

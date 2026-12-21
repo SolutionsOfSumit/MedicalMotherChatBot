@@ -1,0 +1,78 @@
+import httpx
+from fastapi import HTTPException, status
+
+from app.config import AI_API_KEY, AI_API_URL, AI_MODEL
+
+SYSTEM_PROMPT = (
+    "You are a helpful, friendly assistant. "
+    "Answer the user's question clearly and concisely."
+)
+REQUEST_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+
+
+async def generate_reply(message: str) -> str:
+    if not AI_API_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI service is not configured. Set AI_API_KEY in backend/.env and restart the server.",
+        )
+
+    payload = {
+        "model": AI_MODEL,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": message},
+        ],
+    }
+    headers = {
+        "Authorization": f"Bearer {AI_API_KEY}",
+        "Content-Type": "application/json",
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+            response = await client.post(AI_API_URL, headers=headers, json=payload)
+    except httpx.TimeoutException as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="The AI service took too long to respond. Please try again.",
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Could not reach the AI service. Please try again.",
+        ) from exc
+
+    if response.status_code in (401, 403):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The AI service rejected the API key. Check AI_API_KEY in backend/.env.",
+        )
+
+    if response.status_code == 429:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The AI service is rate-limited or out of quota. Please try again later.",
+        )
+
+    if response.is_error:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"The AI service returned an error (HTTP {response.status_code}).",
+        )
+
+    try:
+        reply = response.json()["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The AI service returned an unexpected response.",
+        ) from exc
+
+    if not isinstance(reply, str) or not reply.strip():
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="The AI service returned an empty response. Please try again.",
+        )
+
+    return reply.strip()

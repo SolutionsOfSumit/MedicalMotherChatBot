@@ -1,0 +1,4 @@
+# Convenience entry point for installing the project's Python dependencies.
+# The real pinned list lives in basic-ai-chatbot/backend/requirements.txt.
+# Keep that file updated when dependencies change; this one follows automatically.
+-r basic-ai-chatbot/backend/requirements.txt
