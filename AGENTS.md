@@ -160,6 +160,7 @@ Run from `basic-ai-chatbot/backend`:
 ```bash
 venv/Scripts/python.exe -m pip install -r requirements.txt
 venv/Scripts/python.exe -c "from app.main import app; print(list(app.openapi()['paths']))"
+venv/Scripts/python.exe -m unittest discover -s tests -p "test_*.py" -v
 venv/Scripts/python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 

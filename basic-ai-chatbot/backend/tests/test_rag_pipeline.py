@@ -1,0 +1,548 @@
+import gc
+import hashlib
+import json
+import math
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import pymupdf
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.routes import uploads as uploads_route
+from app.services import (
+    ai_service,
+    image_service,
+    pdf_service,
+    rag_service,
+    vector_store,
+)
+from app.services.chunking_service import CHUNK_SIZE, chunk_text
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+
+def normalize_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def hash_embed_texts(texts: list[str]) -> list[list[float]]:
+    """Small deterministic lexical embedder used to exercise the pipeline offline."""
+    vectors = []
+    for text in texts:
+        values = [0.0] * 64
+        for token in re.findall(r"[a-z0-9]+", text.lower()):
+            index = int(hashlib.sha256(token.encode("utf-8")).hexdigest(), 16) % 64
+            values[index] += 1.0
+        norm = math.sqrt(sum(value * value for value in values)) or 1.0
+        vectors.append([value / norm for value in values])
+    return vectors
+
+
+class RagPipelineTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="mothergpt_rag_test_"))
+        self.upload_dir = self.temp_dir / "uploads"
+        self.chroma_dir = self.temp_dir / "chroma"
+        self.upload_dir.mkdir()
+        self._patches = [
+            patch.object(rag_service, "UPLOAD_DIR", self.upload_dir),
+            patch.object(pdf_service, "UPLOAD_DIR", self.upload_dir),
+            patch.object(image_service, "UPLOAD_DIR", self.upload_dir),
+            patch.object(uploads_route, "UPLOAD_DIR", self.upload_dir),
+            patch.object(vector_store, "CHROMA_DIR", self.chroma_dir),
+            patch.object(rag_service, "embed_texts", new=hash_embed_texts),
+        ]
+        for patcher in self._patches:
+            patcher.start()
+        vector_store._client = None
+
+    def tearDown(self) -> None:
+        vector_store._client = None
+        try:
+            from chromadb.api.client import SharedSystemClient
+
+            SharedSystemClient.clear_system_cache()
+        except Exception:
+            pass
+        gc.collect()
+        for patcher in reversed(self._patches):
+            patcher.stop()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def write_pdf(self, path: Path, pages: list[str]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        document = pymupdf.open()
+        for text in pages:
+            page = document.new_page(width=595, height=842)
+            remaining = page.insert_textbox(
+                pymupdf.Rect(40, 40, 555, 800), text, fontsize=9
+            )
+            self.assertGreaterEqual(remaining, 0)
+        document.save(path)
+        document.close()
+        return path
+
+    def write_patient_pdfs(self) -> None:
+        self.write_pdf(
+            self.upload_dir / "synthetic_patient_a.pdf",
+            [
+                "SYNTHETIC MEDICAL RECORD - NOT A REAL PATIENT. "
+                "Patient: Synthetic Patient A. Age: 54 years. Sex: Female. "
+                "Diagnosis: Type 2 diabetes mellitus. "
+                "Current medication: Metformin 500 mg twice daily. "
+                "Known allergy: Penicillin. Discharge date: 2026-03-12."
+            ],
+        )
+        self.write_pdf(
+            self.upload_dir / "synthetic_patient_b.pdf",
+            [
+                "SYNTHETIC MEDICAL RECORD - NOT A REAL PATIENT. "
+                "Patient: Synthetic Patient B. Age: 67 years. Sex: Male. "
+                "Diagnosis: Hypertension. "
+                "Current medication: Lisinopril 10 mg daily. "
+                "Known allergy: None. Follow-up date: 2026-04-02."
+            ],
+        )
+
+    def test_chunking_limits(self) -> None:
+        text = " ".join(
+            f"Synthetic sentence {index} describes a sample clinical observation."
+            for index in range(120)
+        )
+        chunks = chunk_text(text)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(0 < len(chunk) <= CHUNK_SIZE for chunk in chunks))
+        self.assertIn("Synthetic sentence 0", chunks[0])
+        self.assertIn("Synthetic sentence 119", chunks[-1])
+
+    def test_cosine_distance_order_metadata_and_filters(self) -> None:
+        vector_store.replace_file_chunks(
+            "a.pdf", "pdf", ["alpha one", "alpha two"], [[1.0, 0.0], [0.7, 0.7]]
+        )
+        vector_store.replace_file_chunks(
+            "b.pdf", "pdf", ["beta one"], [[0.0, 1.0]]
+        )
+        vector_store.replace_file_chunks(
+            "c.pdf", "pdf", ["gamma one"], [[-1.0, 0.0]]
+        )
+
+        results = vector_store.query_chunks([1.0, 0.0], 10)
+        self.assertEqual(
+            [(result["filename"], result["chunk_index"]) for result in results],
+            [("a.pdf", 0), ("a.pdf", 1), ("b.pdf", 0), ("c.pdf", 0)],
+        )
+        expected_distances = [0.0, 1 - math.sqrt(0.5), 1.0, 2.0]
+        self.assertEqual(
+            [result["text"] for result in results],
+            ["alpha one", "alpha two", "beta one", "gamma one"],
+        )
+        for result, expected in zip(results, expected_distances):
+            self.assertAlmostEqual(result["distance"], expected, places=4)
+            self.assertIn("text", result)
+
+        self.assertEqual(len(vector_store.query_chunks([1.0, 0.0], 2)), 2)
+        filtered = vector_store.query_chunks(
+            [1.0, 0.0], 10, {"filename": {"$in": ["b.pdf"]}}
+        )
+        self.assertEqual([result["filename"] for result in filtered], ["b.pdf"])
+        self.assertEqual(
+            vector_store.query_chunks(
+                [1.0, 0.0], 10, {"filename": {"$in": ["missing.pdf"]}}
+            ),
+            [],
+        )
+        self.assertEqual(vector_store.count_chunks(), 4)
+        self.assertTrue(vector_store.has_file("a.pdf"))
+        self.assertFalse(vector_store.has_file("missing.pdf"))
+
+        # Replacing an existing file removes its old chunks instead of duplicating them.
+        vector_store.replace_file_chunks(
+            "a.pdf", "pdf", ["alpha updated"], [[1.0, 0.0]]
+        )
+        self.assertEqual(vector_store.count_chunks(), 3)
+        alpha_results = vector_store.query_chunks(
+            [1.0, 0.0], 10, {"filename": {"$in": ["a.pdf"]}}
+        )
+        self.assertEqual([result["text"] for result in alpha_results], ["alpha updated"])
+
+    def test_exact_fact_retrieval_and_grounded_prompt(self) -> None:
+        self.write_patient_pdfs()
+        self.assertEqual(rag_service.ingest_file("synthetic_patient_a.pdf"), 1)
+        self.assertEqual(rag_service.ingest_file("synthetic_patient_b.pdf"), 1)
+
+        context = normalize_ws(
+            rag_service.retrieve_context(
+                "What is Synthetic Patient A's diagnosis and current medication?"
+            )
+        )
+        self.assertIn("--- synthetic_patient_a.pdf (chunk 0) ---", context)
+        self.assertIn("Type 2 diabetes mellitus", context)
+        self.assertIn("Metformin 500 mg twice daily", context)
+
+        with patch.object(
+            rag_service, "request_chat_completion", return_value="Grounded test answer."
+        ) as chat:
+            answer = rag_service.answer_question(
+                "What is Synthetic Patient A's diagnosis and current medication?"
+            )
+        self.assertEqual(answer, "Grounded test answer.")
+        messages = chat.call_args.args[0]
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertIn("retrieved document context", messages[0]["content"])
+        self.assertIn("do not contain the answer", messages[0]["content"])
+        self.assertIn("synthetic_patient_a.pdf", messages[1]["content"])
+        self.assertIn("Metformin 500 mg twice daily", normalize_ws(messages[1]["content"]))
+
+    def test_paraphrased_question_retrieves_relevant_document(self) -> None:
+        self.write_patient_pdfs()
+        rag_service.ingest_file("synthetic_patient_a.pdf")
+        rag_service.ingest_file("synthetic_patient_b.pdf")
+
+        context = normalize_ws(
+            rag_service.retrieve_context(
+                "Which drug is the 54-year-old synthetic patient taking for diabetes?"
+            )
+        )
+        self.assertIn("Metformin 500 mg twice daily", context)
+        self.assertIn("synthetic_patient_a.pdf", context)
+
+    def test_multi_chunk_question_retrieves_all_needed_chunks(self) -> None:
+        filler = (
+            "The synthetic patient attended a routine outpatient review and reported "
+            "stable sleep, adequate hydration, and no new acute complaints. "
+        )
+        self.write_pdf(
+            self.upload_dir / "synthetic_long_note.pdf",
+            [
+                "SYNTHETIC LONG CLINICAL NOTE - NOT A REAL PATIENT. "
+                "Patient: Synthetic Patient C. Baseline laboratory assessment on "
+                "2026-01-10 showed hemoglobin A1c (HbA1c) of 7.4 percent and fasting "
+                "glucose of 148 mg/dL. " + filler * 4,
+                "Interval review for Synthetic Patient C: routine monitoring continued. "
+                + filler * 4,
+                "Three-month follow-up for Synthetic Patient C on 2026-04-10: repeat "
+                "HbA1c was 6.2 percent and fasting glucose was 112 mg/dL. " + filler * 4,
+            ],
+        )
+        distractor_pages = [
+            f"SYNTHETIC ADMINISTRATIVE NOTE {index} - NOT A REAL PATIENT. "
+            f"Facility checklist item {index} was completed by the facilities team. "
+            + ("Synthetic facilities inventory check completed. " * 18)
+            for index in range(1, 11)
+        ]
+        self.write_pdf(
+            self.upload_dir / "synthetic_facilities_notes.pdf", distractor_pages
+        )
+
+        long_chunk_count = rag_service.ingest_file("synthetic_long_note.pdf")
+        rag_service.ingest_file("synthetic_facilities_notes.pdf")
+        self.assertGreaterEqual(long_chunk_count, 3)
+        self.assertGreater(vector_store.count_chunks(), rag_service.TOP_K)
+
+        context = normalize_ws(
+            rag_service.retrieve_context(
+                "What was Synthetic Patient C's HbA1c at baseline and at the 3-month follow-up?"
+            )
+        )
+        self.assertIn("synthetic_long_note.pdf", context)
+        self.assertIn("7.4 percent", context)
+        self.assertIn("6.2 percent", context)
+
+    def test_multiple_documents_and_filename_restriction(self) -> None:
+        self.write_patient_pdfs()
+        rag_service.ingest_file("synthetic_patient_a.pdf")
+        rag_service.ingest_file("synthetic_patient_b.pdf")
+
+        context = normalize_ws(
+            rag_service.retrieve_context(
+                "Compare the diagnoses and medications of Synthetic Patient A and Synthetic Patient B."
+            )
+        )
+        self.assertIn("synthetic_patient_a.pdf", context)
+        self.assertIn("Type 2 diabetes mellitus", context)
+        self.assertIn("Metformin 500 mg twice daily", context)
+        self.assertIn("synthetic_patient_b.pdf", context)
+        self.assertIn("Hypertension", context)
+        self.assertIn("Lisinopril 10 mg daily", context)
+
+        with patch.object(
+            rag_service, "request_chat_completion", return_value="Filtered answer."
+        ) as chat:
+            answer = rag_service.answer_question(
+                "What is the current medication?", ["synthetic_patient_a.pdf"]
+            )
+        self.assertEqual(answer, "Filtered answer.")
+        user_prompt = normalize_ws(chat.call_args.args[0][1]["content"])
+        self.assertIn("synthetic_patient_a.pdf", user_prompt)
+        self.assertIn("Metformin 500 mg twice daily", user_prompt)
+        self.assertNotIn("synthetic_patient_b.pdf", user_prompt)
+        self.assertNotIn("Lisinopril 10 mg daily", user_prompt)
+
+        with patch.object(
+            rag_service, "request_chat_completion", return_value="Filtered B answer."
+        ) as chat:
+            rag_service.answer_question(
+                "What is the current medication?", ["synthetic_patient_b.pdf"]
+            )
+        user_prompt = normalize_ws(chat.call_args.args[0][1]["content"])
+        self.assertIn("synthetic_patient_b.pdf", user_prompt)
+        self.assertIn("Lisinopril 10 mg daily", user_prompt)
+        self.assertNotIn("synthetic_patient_a.pdf", user_prompt)
+        self.assertNotIn("Metformin 500 mg twice daily", user_prompt)
+
+        with patch.object(
+            rag_service,
+            "request_chat_completion",
+            side_effect=AssertionError("Chat must not be called without context."),
+        ):
+            self.assertEqual(
+                rag_service.answer_question(
+                    "Anything?", ["unknown_document.pdf"]
+                ),
+                rag_service.NO_CONTEXT_ANSWER,
+            )
+
+    def test_empty_and_irrelevant_retrieval(self) -> None:
+        with patch.object(
+            rag_service,
+            "embed_texts",
+            side_effect=AssertionError("Embedding must not be called with no chunks."),
+        ):
+            self.assertEqual(rag_service.retrieve_context("Any question?"), "")
+
+        with patch.object(
+            rag_service,
+            "request_chat_completion",
+            side_effect=AssertionError("Chat must not be called without context."),
+        ):
+            self.assertEqual(
+                rag_service.answer_question("Any question?"),
+                rag_service.NO_CONTEXT_ANSWER,
+            )
+            self.assertEqual(
+                rag_service.generate_grounded_answer("Any question?", "   "),
+                rag_service.NO_CONTEXT_ANSWER,
+            )
+
+        # With documents indexed, an unrelated question still passes retrieved
+        # chunks to the grounded prompt, which instructs the model to acknowledge
+        # when the answer is absent from the documents.
+        self.write_patient_pdfs()
+        rag_service.ingest_file("synthetic_patient_a.pdf")
+        with patch.object(
+            rag_service, "request_chat_completion", return_value="Not found in documents."
+        ) as chat:
+            answer = rag_service.answer_question(
+                "What is Synthetic Patient A's blood type?"
+            )
+        self.assertEqual(answer, "Not found in documents.")
+        prompt = normalize_ws(chat.call_args.args[0][1]["content"])
+        self.assertIn("blood type", prompt)
+        self.assertIn("synthetic_patient_a.pdf", prompt)
+        self.assertIn(
+            "acknowledge that the uploaded documents do not contain the answer",
+            chat.call_args.args[0][0]["content"],
+        )
+
+    def test_duplicate_document_uploads(self) -> None:
+        source = self.write_pdf(
+            self.temp_dir / "source.pdf",
+            [
+                "SYNTHETIC DUPLICATE RECORD - NOT A REAL PATIENT. "
+                "Patient: Synthetic Patient D. Diagnosis: Asthma. "
+                "Medication: Salbutamol inhaler as needed."
+            ],
+        )
+        data = source.read_bytes()
+
+        with TestClient(app) as client:
+            first = client.post(
+                "/api/upload",
+                files={"file": ("duplicate.pdf", data, "application/pdf")},
+            )
+            second = client.post(
+                "/api/upload",
+                files={"file": ("duplicate.pdf", data, "application/pdf")},
+            )
+
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(first.json()["filename"], "duplicate.pdf")
+        self.assertEqual(second.json()["filename"], "duplicate_1.pdf")
+        self.assertTrue(vector_store.has_file("duplicate.pdf"))
+        self.assertTrue(vector_store.has_file("duplicate_1.pdf"))
+        self.assertEqual(vector_store.count_chunks(), 2)
+
+        for filename in ("duplicate.pdf", "duplicate_1.pdf"):
+            context = normalize_ws(
+                rag_service.retrieve_context(
+                    "What medication is used for asthma?", [filename]
+                )
+            )
+            self.assertIn(filename, context)
+            self.assertIn("Salbutamol inhaler as needed", context)
+
+        # Re-ingesting the same stored filename is idempotent.
+        self.assertEqual(rag_service.ingest_file("duplicate.pdf"), 0)
+        self.assertEqual(vector_store.count_chunks(), 2)
+
+    def test_index_persists_across_backend_restart(self) -> None:
+        writer = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from app.services import vector_store\n"
+            "vector_store.CHROMA_DIR = Path(sys.argv[1])\n"
+            "vector_store._client = None\n"
+            "vector_store.replace_file_chunks(\n"
+            "    'persisted.pdf', 'pdf', ['Synthetic persistent fact PERSIST-42.'],\n"
+            "    [[1.0, 0.0, 0.0]],\n"
+            ")\n"
+            "print(vector_store.count_chunks())\n"
+        )
+        reader = (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "from app.services import vector_store\n"
+            "vector_store.CHROMA_DIR = Path(sys.argv[1])\n"
+            "vector_store._client = None\n"
+            "print(json.dumps({\n"
+            "    'count': vector_store.count_chunks(),\n"
+            "    'results': vector_store.query_chunks([1.0, 0.0, 0.0], 10),\n"
+            "}))\n"
+        )
+        write_result = subprocess.run(
+            [sys.executable, "-c", writer, str(self.chroma_dir)],
+            cwd=BACKEND_DIR,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(write_result.stdout.strip().splitlines()[-1], "1")
+        read_result = subprocess.run(
+            [sys.executable, "-c", reader, str(self.chroma_dir)],
+            cwd=BACKEND_DIR,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = json.loads(read_result.stdout.strip().splitlines()[-1])
+        self.assertEqual(payload["count"], 1)
+        self.assertEqual(len(payload["results"]), 1)
+        persisted = payload["results"][0]
+        self.assertEqual(persisted["filename"], "persisted.pdf")
+        self.assertEqual(persisted["chunk_index"], 0)
+        self.assertEqual(persisted["text"], "Synthetic persistent fact PERSIST-42.")
+        self.assertAlmostEqual(persisted["distance"], 0.0, places=4)
+
+    def test_invalid_and_unsupported_attachments(self) -> None:
+        with TestClient(app) as client:
+            empty = client.post(
+                "/api/upload", files={"file": ("empty.pdf", b"", "application/pdf")}
+            )
+            self.assertEqual(empty.status_code, 400)
+            self.assertIn("empty", empty.json()["detail"].lower())
+
+            text_upload = client.post(
+                "/api/upload",
+                files={"file": ("notes.txt", b"synthetic notes", "text/plain")},
+            )
+            self.assertEqual(text_upload.status_code, 200, text_upload.text)
+            self.assertEqual(vector_store.count_chunks(), 0)
+            self.assertFalse(vector_store.has_file("notes.txt"))
+
+            bad_pdf_upload = client.post(
+                "/api/upload",
+                files={"file": ("bad.pdf", b"not a real pdf", "application/pdf")},
+            )
+            self.assertEqual(bad_pdf_upload.status_code, 200, bad_pdf_upload.text)
+            self.assertEqual(vector_store.count_chunks(), 0)
+
+            bad_png_upload = client.post(
+                "/api/upload",
+                files={"file": ("bad.png", b"not a real image", "image/png")},
+            )
+            self.assertEqual(bad_png_upload.status_code, 200, bad_png_upload.text)
+            self.assertEqual(vector_store.count_chunks(), 0)
+
+            with patch.object(ai_service, "AI_API_KEY", "test-key"):
+                missing_chat = client.post(
+                    "/api/chat",
+                    json={"message": "Read this", "files": ["missing.pdf"]},
+                )
+                bad_pdf_chat = client.post(
+                    "/api/chat",
+                    json={"message": "Read this", "files": ["bad.pdf"]},
+                )
+                bad_png_chat = client.post(
+                    "/api/chat",
+                    json={"message": "Read this", "files": ["bad.png"]},
+                )
+                unsafe_chat = client.post(
+                    "/api/chat",
+                    json={"message": "Read this", "files": ["../bad.pdf"]},
+                )
+
+        self.assertEqual(missing_chat.status_code, 400)
+        self.assertEqual(
+            missing_chat.json()["detail"], "Attached file not found: missing.pdf."
+        )
+        self.assertEqual(bad_pdf_chat.status_code, 400)
+        self.assertEqual(
+            bad_pdf_chat.json()["detail"], "Could not read the PDF file: bad.pdf."
+        )
+        self.assertEqual(bad_png_chat.status_code, 400)
+        self.assertEqual(
+            bad_png_chat.json()["detail"], "Could not read the image file: bad.png."
+        )
+        self.assertEqual(unsafe_chat.status_code, 422)
+
+    def test_chat_endpoint_uses_grounded_context(self) -> None:
+        self.write_patient_pdfs()
+        rag_service.ingest_file("synthetic_patient_a.pdf")
+
+        with patch.object(ai_service, "AI_API_KEY", "test-key"), patch.object(
+            rag_service, "request_chat_completion", return_value="Grounded API reply."
+        ) as chat:
+            with TestClient(app) as client:
+                response = client.post(
+                    "/api/chat",
+                    json={
+                        "message": "What medication is Synthetic Patient A taking?"
+                    },
+                )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"reply": "Grounded API reply."})
+        messages = chat.call_args.args[0]
+        self.assertEqual(messages[0]["content"], rag_service.QA_SYSTEM_PROMPT)
+        user_prompt = normalize_ws(messages[1]["content"])
+        self.assertIn("Retrieved document context:", user_prompt)
+        self.assertIn("synthetic_patient_a.pdf", user_prompt)
+        self.assertIn("Metformin 500 mg twice daily", user_prompt)
+        self.assertIn("What medication is Synthetic Patient A taking?", user_prompt)
+
+    def test_chat_endpoint_general_fallback_without_documents(self) -> None:
+        with patch.object(ai_service, "AI_API_KEY", "test-key"), patch.object(
+            ai_service, "request_chat_completion", return_value="General reply."
+        ) as chat:
+            with TestClient(app) as client:
+                response = client.post(
+                    "/api/chat", json={"message": "What is the capital of France?"}
+                )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"reply": "General reply."})
+        messages = chat.call_args.args[0]
+        self.assertEqual(messages[0]["content"], ai_service.SYSTEM_PROMPT)
+        self.assertEqual(messages[1]["content"], "What is the capital of France?")
+
+
+if __name__ == "__main__":
+    unittest.main()

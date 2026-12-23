@@ -42,7 +42,9 @@ basic-ai-chatbot/
 │   ├── .env                   # local secrets (gitignored)
 │   ├── .env.example           # template for .env
 │   ├── .gitignore
-│   └── requirements.txt
+│   ├── requirements.txt
+│   └── tests/
+│       └── test_rag_pipeline.py # offline RAG unit/API tests (temp storage, fake embeddings/chat)
 ├── frontend/
 │   ├── public/
 │   │   └── favicon.svg
@@ -213,6 +215,15 @@ Open `http://localhost:5173` in your browser. Vite is configured to always use p
 - **Clear conversation** empties the conversation.
 - The moon/sun button in the header switches between light and dark mode. It starts from your system color preference; the choice is not saved across page refreshes.
 - Refreshing the page clears everything; there is no chat history.
+
+## Backend tests (optional)
+
+The backend test suite is offline (temporary uploads/ChromaDB, deterministic local embeddings, mocked chat completions) and does not touch `backend/uploads/`, `backend/chroma_db/`, or the AI API:
+
+```bash
+cd basic-ai-chatbot/backend
+python -m unittest discover -s tests -p "test_*.py" -v
+```
 
 ## Production build (optional)
 
