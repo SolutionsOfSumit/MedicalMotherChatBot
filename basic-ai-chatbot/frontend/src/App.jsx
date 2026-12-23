@@ -19,13 +19,14 @@ function getInitialTheme() {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-function createMessage(sender, text, isError = false) {
+function createMessage(sender, text, isError = false, sources = null) {
   nextMessageId += 1;
   return {
     id: nextMessageId,
     sender,
     text,
     isError,
+    sources,
   };
 }
 
@@ -95,10 +96,10 @@ function App() {
       setIsLoading(true);
 
       try {
-        const reply = await sendMessage(promptText, uploadedFilenames);
+        const { reply, sources } = await sendMessage(promptText, uploadedFilenames);
         setMessages((previousMessages) => [
           ...previousMessages,
-          createMessage('assistant', reply),
+          createMessage('assistant', reply, false, sources),
         ]);
       } catch (error) {
         appendErrorMessage(

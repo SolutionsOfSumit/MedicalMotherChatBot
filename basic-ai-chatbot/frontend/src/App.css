@@ -264,6 +264,26 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.message-stack {
+  max-width: min(78%, 640px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.message-stack .message-bubble {
+  max-width: 100%;
+}
+
+.message-source {
+  margin: 0;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
 .message-bubble--user {
   background: var(--accent);
   color: var(--user-text);
@@ -515,6 +535,10 @@ textarea {
   }
 
   .message-bubble {
+    max-width: 86%;
+  }
+
+  .message-stack {
     max-width: 86%;
   }
 

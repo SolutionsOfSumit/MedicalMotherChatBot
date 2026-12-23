@@ -1,3 +1,4 @@
+import asyncio
 import gc
 import hashlib
 import json
@@ -260,10 +261,12 @@ class RagPipelineTestCase(unittest.TestCase):
         rag_service.ingest_file("synthetic_patient_a.pdf")
         rag_service.ingest_file("synthetic_patient_b.pdf")
 
-        context = normalize_ws(
-            rag_service.retrieve_context(
-                "Compare the diagnoses and medications of Synthetic Patient A and Synthetic Patient B."
-            )
+        context, sources = rag_service.retrieve_context_with_sources(
+            "Compare the diagnoses and medications of Synthetic Patient A and Synthetic Patient B."
+        )
+        context = normalize_ws(context)
+        self.assertCountEqual(
+            sources, ["synthetic_patient_a.pdf", "synthetic_patient_b.pdf"]
         )
         self.assertIn("synthetic_patient_a.pdf", context)
         self.assertIn("Type 2 diabetes mellitus", context)
@@ -275,10 +278,11 @@ class RagPipelineTestCase(unittest.TestCase):
         with patch.object(
             rag_service, "request_chat_completion", return_value="Filtered answer."
         ) as chat:
-            answer = rag_service.answer_question(
+            answer, answer_sources = rag_service.answer_question_with_sources(
                 "What is the current medication?", ["synthetic_patient_a.pdf"]
             )
         self.assertEqual(answer, "Filtered answer.")
+        self.assertEqual(answer_sources, ["synthetic_patient_a.pdf"])
         user_prompt = normalize_ws(chat.call_args.args[0][1]["content"])
         self.assertIn("synthetic_patient_a.pdf", user_prompt)
         self.assertIn("Metformin 500 mg twice daily", user_prompt)
@@ -288,9 +292,11 @@ class RagPipelineTestCase(unittest.TestCase):
         with patch.object(
             rag_service, "request_chat_completion", return_value="Filtered B answer."
         ) as chat:
-            rag_service.answer_question(
+            answer, answer_sources = rag_service.answer_question_with_sources(
                 "What is the current medication?", ["synthetic_patient_b.pdf"]
             )
+        self.assertEqual(answer, "Filtered B answer.")
+        self.assertEqual(answer_sources, ["synthetic_patient_b.pdf"])
         user_prompt = normalize_ws(chat.call_args.args[0][1]["content"])
         self.assertIn("synthetic_patient_b.pdf", user_prompt)
         self.assertIn("Lisinopril 10 mg daily", user_prompt)
@@ -303,10 +309,10 @@ class RagPipelineTestCase(unittest.TestCase):
             side_effect=AssertionError("Chat must not be called without context."),
         ):
             self.assertEqual(
-                rag_service.answer_question(
+                rag_service.answer_question_with_sources(
                     "Anything?", ["unknown_document.pdf"]
                 ),
-                rag_service.NO_CONTEXT_ANSWER,
+                (rag_service.NO_CONTEXT_ANSWER, []),
             )
 
     def test_empty_and_irrelevant_retrieval(self) -> None:
@@ -316,6 +322,9 @@ class RagPipelineTestCase(unittest.TestCase):
             side_effect=AssertionError("Embedding must not be called with no chunks."),
         ):
             self.assertEqual(rag_service.retrieve_context("Any question?"), "")
+            self.assertEqual(
+                rag_service.retrieve_context_with_sources("Any question?"), ("", [])
+            )
 
         with patch.object(
             rag_service,
@@ -325,6 +334,10 @@ class RagPipelineTestCase(unittest.TestCase):
             self.assertEqual(
                 rag_service.answer_question("Any question?"),
                 rag_service.NO_CONTEXT_ANSWER,
+            )
+            self.assertEqual(
+                rag_service.answer_question_with_sources("Any question?"),
+                (rag_service.NO_CONTEXT_ANSWER, []),
             )
             self.assertEqual(
                 rag_service.generate_grounded_answer("Any question?", "   "),
@@ -519,7 +532,13 @@ class RagPipelineTestCase(unittest.TestCase):
                 )
 
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"reply": "Grounded API reply."})
+        self.assertEqual(
+            response.json(),
+            {
+                "reply": "Grounded API reply.",
+                "sources": ["synthetic_patient_a.pdf"],
+            },
+        )
         messages = chat.call_args.args[0]
         self.assertEqual(messages[0]["content"], rag_service.QA_SYSTEM_PROMPT)
         user_prompt = normalize_ws(messages[1]["content"])
@@ -538,10 +557,46 @@ class RagPipelineTestCase(unittest.TestCase):
                 )
 
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"reply": "General reply."})
+        self.assertEqual(
+            response.json(), {"reply": "General reply.", "sources": []}
+        )
         messages = chat.call_args.args[0]
         self.assertEqual(messages[0]["content"], ai_service.SYSTEM_PROMPT)
         self.assertEqual(messages[1]["content"], "What is the capital of France?")
+
+    def test_image_and_document_source_attribution(self) -> None:
+        image = {"filename": "photo.png", "data_url": "data:image/png;base64,AAAA"}
+        with patch.object(ai_service, "ensure_files_ingested"), patch.object(
+            ai_service, "extract_attached_images", return_value=[image]
+        ), patch.object(
+            ai_service,
+            "retrieve_context_with_sources",
+            return_value=("--- doc.pdf (chunk 0) ---\ndoc text", ["doc.pdf"]),
+        ), patch.object(
+            ai_service, "request_chat_completion", return_value="Image and doc answer."
+        ):
+            reply, sources = asyncio.run(
+                ai_service.generate_reply_with_sources(
+                    "What does this show?", ["photo.png", "doc.pdf"]
+                )
+            )
+        self.assertEqual(reply, "Image and doc answer.")
+        self.assertEqual(sources, ["photo.png", "doc.pdf"])
+
+        with patch.object(ai_service, "ensure_files_ingested"), patch.object(
+            ai_service, "extract_attached_images", return_value=[image]
+        ), patch.object(
+            ai_service, "retrieve_context_with_sources", return_value=("", [])
+        ), patch.object(
+            ai_service, "request_chat_completion", return_value="Image only answer."
+        ):
+            reply, sources = asyncio.run(
+                ai_service.generate_reply_with_sources(
+                    "What does this show?", ["photo.png"]
+                )
+            )
+        self.assertEqual(reply, "Image only answer.")
+        self.assertEqual(sources, ["photo.png"])
 
 
 if __name__ == "__main__":

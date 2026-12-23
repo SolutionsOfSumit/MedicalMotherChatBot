@@ -75,5 +75,15 @@ export async function sendMessage(message, files = []) {
     throw new Error('The server returned an unexpected response.');
   }
 
-  return data.reply;
+  const sources = Array.isArray(data.sources)
+    ? Array.from(
+        new Set(
+          data.sources
+            .filter((source) => typeof source === 'string' && source.trim())
+            .map((source) => source.trim()),
+        ),
+      )
+    : [];
+
+  return { reply: data.reply, sources };
 }

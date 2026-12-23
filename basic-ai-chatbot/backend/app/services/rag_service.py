@@ -93,10 +93,12 @@ def ensure_files_ingested(filenames: list[str]) -> None:
         ingest_file(filename)
 
 
-def retrieve_context(query: str, filenames: list[str] | None = None) -> str:
+def retrieve_context_with_sources(
+    query: str, filenames: list[str] | None = None
+) -> tuple[str, list[str]]:
     try:
         if count_chunks() == 0:
-            return ""
+            return "", []
     except Exception as exc:
         logger.exception("Could not read the vector store")
         raise HTTPException(
@@ -117,6 +119,7 @@ def retrieve_context(query: str, filenames: list[str] | None = None) -> str:
         ) from exc
 
     sections = []
+    sources = []
     remaining = MAX_RETRIEVED_CHARS
     for result in results:
         text = result["text"].strip()
@@ -126,14 +129,19 @@ def retrieve_context(query: str, filenames: list[str] | None = None) -> str:
             text = text[:remaining].rstrip()
         if not text:
             break
-        sections.append(
-            f"--- {result['filename']} (chunk {result['chunk_index']}) ---\n{text}"
-        )
+        filename = result["filename"].strip()
+        sections.append(f"--- {filename} (chunk {result['chunk_index']}) ---\n{text}")
+        if filename and filename not in sources:
+            sources.append(filename)
         remaining -= len(text)
         if remaining <= 0:
             break
 
-    return "\n\n".join(sections)
+    return "\n\n".join(sections), sources
+
+
+def retrieve_context(query: str, filenames: list[str] | None = None) -> str:
+    return retrieve_context_with_sources(query, filenames)[0]
 
 
 def generate_grounded_answer(question: str, context: str) -> str:
@@ -154,6 +162,12 @@ def generate_grounded_answer(question: str, context: str) -> str:
     return request_chat_completion(messages)
 
 
+def answer_question_with_sources(
+    question: str, filenames: list[str] | None = None
+) -> tuple[str, list[str]]:
+    context, sources = retrieve_context_with_sources(question, filenames)
+    return generate_grounded_answer(question, context), sources
+
+
 def answer_question(question: str, filenames: list[str] | None = None) -> str:
-    context = retrieve_context(question, filenames)
-    return generate_grounded_answer(question, context)
+    return answer_question_with_sources(question, filenames)[0]

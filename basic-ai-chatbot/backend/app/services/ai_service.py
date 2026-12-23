@@ -8,7 +8,7 @@ from app.services.image_service import extract_attached_images
 from app.services.rag_service import (
     ensure_files_ingested,
     generate_grounded_answer,
-    retrieve_context,
+    retrieve_context_with_sources,
 )
 
 SYSTEM_PROMPT = (
@@ -26,7 +26,20 @@ SYSTEM_PROMPT_WITH_FILES = (
 )
 
 
-async def generate_reply(message: str, files: list[str] | None = None) -> str:
+def _merge_sources(*source_groups: list[str]) -> list[str]:
+    sources = []
+    seen = set()
+    for group in source_groups:
+        for filename in group:
+            if filename and filename not in seen:
+                seen.add(filename)
+                sources.append(filename)
+    return sources
+
+
+async def generate_reply_with_sources(
+    message: str, files: list[str] | None = None
+) -> tuple[str, list[str]]:
     if not AI_API_KEY:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -38,9 +51,14 @@ async def generate_reply(message: str, files: list[str] | None = None) -> str:
         await asyncio.to_thread(ensure_files_ingested, attached_files)
 
     attached_images = await asyncio.to_thread(extract_attached_images, attached_files)
-    retrieved_context = await asyncio.to_thread(retrieve_context, message, attached_files)
+    retrieved_context, retrieved_sources = await asyncio.to_thread(
+        retrieve_context_with_sources, message, attached_files
+    )
 
     if attached_images:
+        sources = _merge_sources(
+            [image["filename"] for image in attached_images], retrieved_sources
+        )
         system_prompt = SYSTEM_PROMPT_WITH_FILES
         content_parts = []
         if retrieved_context:
@@ -60,10 +78,12 @@ async def generate_reply(message: str, files: list[str] | None = None) -> str:
         content_parts.append({"type": "text", "text": f"User question: {message}"})
         user_content = content_parts
     elif retrieved_context:
-        return await asyncio.to_thread(
+        reply = await asyncio.to_thread(
             generate_grounded_answer, message, retrieved_context
         )
+        return reply, retrieved_sources
     else:
+        sources = []
         system_prompt = SYSTEM_PROMPT
         user_content = message
 
@@ -71,4 +91,10 @@ async def generate_reply(message: str, files: list[str] | None = None) -> str:
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_content},
     ]
-    return await asyncio.to_thread(request_chat_completion, messages)
+    reply = await asyncio.to_thread(request_chat_completion, messages)
+    return reply, sources
+
+
+async def generate_reply(message: str, files: list[str] | None = None) -> str:
+    reply, _ = await generate_reply_with_sources(message, files)
+    return reply
