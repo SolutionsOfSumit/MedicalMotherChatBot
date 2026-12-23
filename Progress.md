@@ -131,6 +131,11 @@ The chatbot in `basic-ai-chatbot/` is built end to end, including a paperclip fi
   - Temporary test uploads, generated files, and test Chroma chunks/directories were removed; the empty `backend/chroma_db/` directory remains auto-created (gitignored) and user uploads in `backend/uploads/` were left untouched. Temp Uvicorn on 8012 was stopped.
 - Temp mock script/logs, upload test files, and `frontend/dist` cleaned up; agent-started test server on port 8012 was stopped (no listeners left on 8000/5173/8012 at the time of writing).
 
+- Grounded QA pipeline verification (2026-12-23):
+  - Added `answer_question(question, filenames=None)` and `generate_grounded_answer(question, context)` to `rag_service.py` (question -> `retrieve_context` -> `embed_texts`/`query_chunks` -> select matching chunks -> grounded Gemini/OpenAI-compatible chat completion with `QA_SYSTEM_PROMPT`; fixed `NO_CONTEXT_ANSWER` when no context). `ai_service.generate_reply` delegates text-only questions with retrieved context to `generate_grounded_answer`, keeping vision/multimodal chat, general chat without context, `vector_store.py`, and the React `/api/chat` flow intact.
+  - Unit-style checks with mocked `count_chunks`/`embed_texts`/`query_chunks`/`request_chat_completion`: verified the question is embedded, `query_chunks` receives `TOP_K=10` and the attached-file `where` filter, retrieved filename/chunk text is included in the user message, the system prompt instructs grounding and acknowledgment when documents lack the answer, `generate_reply` returns the grounded answer for text chat, and `answer_question` returns `NO_CONTEXT_ANSWER` when ChromaDB has no chunks.
+  - `py_compile` import/syntax check passed for `rag_service.py` and `ai_service.py`.
+
 ## Not verified / pending
 
 - **Visual/manual browser interaction:** live backend calls verified via `curl.exe`/HTTPX; no real-browser click-through run by the agent (user manually uploaded screenshots via the UI, so the upload button flow has been exercised in a browser). PDF Q&A, image vision, and RAG ingestion/retrieval were verified end-to-end via the API with real Gemini (digital-text PDF, scanned PDF, PNG/JPEG, multiple images, PDF+image, follow-up questions without attachments).

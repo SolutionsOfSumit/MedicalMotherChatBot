@@ -4,6 +4,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from app.config import UPLOAD_DIR
+from app.services.ai_client import request_chat_completion
 from app.services.chunking_service import chunk_text
 from app.services.embedding_service import embed_texts
 from app.services.image_service import extract_attached_images
@@ -18,6 +19,18 @@ from app.services.vision_service import extract_image_information
 
 TOP_K = 10
 MAX_RETRIEVED_CHARS = 12000
+
+QA_SYSTEM_PROMPT = (
+    "You are a helpful document question-answering assistant. "
+    "Answer questions about the uploaded documents using only the retrieved document context below, "
+    "and do not invent details that are not supported by it. "
+    "If the question is about the uploaded documents and the context does not contain the answer, "
+    "explicitly acknowledge that the uploaded documents do not contain the answer. "
+    "For general questions unrelated to the documents, answer normally."
+)
+NO_CONTEXT_ANSWER = (
+    "I could not find any relevant information in the uploaded documents to answer that question."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -121,3 +134,26 @@ def retrieve_context(query: str, filenames: list[str] | None = None) -> str:
             break
 
     return "\n\n".join(sections)
+
+
+def generate_grounded_answer(question: str, context: str) -> str:
+    context = context.strip()
+    if not context:
+        return NO_CONTEXT_ANSWER
+
+    messages = [
+        {"role": "system", "content": QA_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"Retrieved document context:\n\n{context}\n\n"
+                f"User question: {question}"
+            ),
+        },
+    ]
+    return request_chat_completion(messages)
+
+
+def answer_question(question: str, filenames: list[str] | None = None) -> str:
+    context = retrieve_context(question, filenames)
+    return generate_grounded_answer(question, context)

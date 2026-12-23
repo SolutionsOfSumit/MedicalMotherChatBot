@@ -5,7 +5,11 @@ from fastapi import HTTPException, status
 from app.config import AI_API_KEY
 from app.services.ai_client import request_chat_completion
 from app.services.image_service import extract_attached_images
-from app.services.rag_service import ensure_files_ingested, retrieve_context
+from app.services.rag_service import (
+    ensure_files_ingested,
+    generate_grounded_answer,
+    retrieve_context,
+)
 
 SYSTEM_PROMPT = (
     "You are a helpful, friendly assistant. "
@@ -36,7 +40,7 @@ async def generate_reply(message: str, files: list[str] | None = None) -> str:
     attached_images = await asyncio.to_thread(extract_attached_images, attached_files)
     retrieved_context = await asyncio.to_thread(retrieve_context, message, attached_files)
 
-    if attached_images or retrieved_context:
+    if attached_images:
         system_prompt = SYSTEM_PROMPT_WITH_FILES
         content_parts = []
         if retrieved_context:
@@ -55,6 +59,10 @@ async def generate_reply(message: str, files: list[str] | None = None) -> str:
             )
         content_parts.append({"type": "text", "text": f"User question: {message}"})
         user_content = content_parts
+    elif retrieved_context:
+        return await asyncio.to_thread(
+            generate_grounded_answer, message, retrieved_context
+        )
     else:
         system_prompt = SYSTEM_PROMPT
         user_content = message
