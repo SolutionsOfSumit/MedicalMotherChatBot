@@ -28,6 +28,7 @@ pnpm-debug.log*
 # Local documents / private files
 documents/
 uploads/
+chroma_db/
 
 # OS / editor
 .DS_Store

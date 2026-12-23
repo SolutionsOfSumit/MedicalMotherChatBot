@@ -48,6 +48,13 @@ def _request_embeddings(texts: list[str]) -> list[list[float]]:
 
     try:
         data = response.json()["data"]
+        if not isinstance(data, list):
+            raise TypeError
+        if all(
+            isinstance(item, dict) and isinstance(item.get("index"), int)
+            for item in data
+        ):
+            data = sorted(data, key=lambda item: item["index"])
         embeddings = [item["embedding"] for item in data]
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(
@@ -58,7 +65,15 @@ def _request_embeddings(texts: list[str]) -> list[list[float]]:
     if (
         not isinstance(embeddings, list)
         or len(embeddings) != len(texts)
-        or not all(isinstance(vector, list) and vector for vector in embeddings)
+        or not all(
+            isinstance(vector, list)
+            and vector
+            and all(
+                isinstance(value, (int, float)) and not isinstance(value, bool)
+                for value in vector
+            )
+            for vector in embeddings
+        )
     ):
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,

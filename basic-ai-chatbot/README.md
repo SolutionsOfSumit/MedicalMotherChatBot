@@ -3,10 +3,10 @@
 A minimal, stateless AI chatbot.
 
 - **Frontend:** React + Vite (JavaScript, plain CSS, Fetch API)
-- **Backend:** Python + FastAPI (Uvicorn, HTTPX, python-dotenv, Pydantic, python-multipart, PyMuPDF, RapidOCR, Pillow, pillow-heif)
-- **AI provider:** any OpenAI-compatible Chat Completions API (OpenAI by default)
+- **Backend:** Python + FastAPI (Uvicorn, HTTPX, python-dotenv, Pydantic, python-multipart, PyMuPDF, RapidOCR, Pillow, pillow-heif, ChromaDB)
+- **AI provider:** any OpenAI-compatible Chat Completions API (OpenAI by default), with Gemini/OpenAI-compatible embeddings for document search
 
-The browser sends a question to `POST /api/chat`. The FastAPI backend calls the external AI API with HTTPX and returns the reply. Files selected with the paperclip button are staged above the input box and sent to `POST /api/upload` only when you press Enter/Send; they are saved in `backend/uploads/`. When a question is submitted together with a PDF attachment, the backend extracts the PDF text with PyMuPDF (using RapidOCR for scanned/image-only pages) and includes it in the prompt to the AI. Attached images (JPEG, PNG, WebP, HEIC/HEIF, GIF, BMP, TIFF, AVIF, etc.) are normalized with Pillow and sent to the AI model as vision inputs. The conversation itself lives only in React state and disappears on refresh; each question is answered independently (previous messages are not sent to the AI).
+The browser sends a question to `POST /api/chat`. The FastAPI backend calls the external AI API with HTTPX and returns the reply. Files selected with the paperclip button are staged above the input box and sent to `POST /api/upload` only when you press Enter/Send; they are saved in `backend/uploads/`. Uploaded PDFs and images go through a retrieval pipeline: text is extracted with PyMuPDF (using RapidOCR for scanned/image-only PDF pages) or extracted from images with Gemini vision, split into overlapping chunks, embedded through the same AI provider's embeddings API (`gemini-embedding-001` for Gemini), and stored in a local ChromaDB database (`backend/chroma_db/`). When you ask a question, the backend embeds the question, retrieves the most relevant chunks from ChromaDB, and includes them in the prompt so the AI can answer from your uploaded documents. Attached images are also sent directly to the vision model when attached. The conversation itself lives only in React state and disappears on refresh; each question is answered independently (previous messages are not sent to the AI).
 
 ## Project structure
 
@@ -23,13 +23,20 @@ basic-ai-chatbot/
 │   │   │   └── uploads.py     # POST /api/upload
 │   │   ├── services/
 │   │   │   ├── __init__.py
-│   │   │   ├── ai_service.py  # HTTPX call to the AI API (text + vision)
-│   │   │   ├── image_service.py # Pillow image normalization for vision
-│   │   │   └── pdf_service.py # PyMuPDF text extraction + OCR fallback for scanned PDFs
+│   │   │   ├── ai_client.py      # HTTPX call to the AI chat/vision API
+│   │   │   ├── ai_service.py     # chat prompt building + retrieval
+│   │   │   ├── chunking_service.py # splits extracted text into overlapping chunks
+│   │   │   ├── embedding_service.py # Gemini/OpenAI-compatible embeddings API
+│   │   │   ├── image_service.py  # Pillow image normalization for vision
+│   │   │   ├── pdf_service.py    # PyMuPDF text extraction + OCR fallback for scanned PDFs
+│   │   │   ├── rag_service.py    # ingest files, retrieve context
+│   │   │   ├── vector_store.py   # ChromaDB persistent storage
+│   │   │   └── vision_service.py # Gemini vision image-to-text extraction for indexing
 │   │   └── schemas/
 │   │       ├── __init__.py
 │   │       ├── chat.py        # Pydantic request/response models
 │   │       └── upload.py      # upload response model
+│   ├── chroma_db/             # ChromaDB vector store (auto-created, gitignored)
 │   ├── uploads/               # uploaded files (auto-created, gitignored)
 │   ├── venv/                  # local virtual environment (gitignored)
 │   ├── .env                   # local secrets (gitignored)
@@ -66,18 +73,23 @@ basic-ai-chatbot/
 
 ### API used
 
-- **OpenAI Chat Completions API:** `POST https://api.openai.com/v1/chat/completions`
-  - Called only by the backend, in `backend/app/services/ai_service.py`, using HTTPX.
+- **OpenAI-compatible Chat Completions API:** `POST https://api.openai.com/v1/chat/completions`
+  - Called only by the backend, in `backend/app/services/ai_client.py` (via `ai_service.py` for chat and `vision_service.py` for image indexing), using HTTPX.
   - The API key never reaches the browser.
   - Any OpenAI-compatible Chat Completions endpoint can be used instead by changing `AI_API_URL` and `AI_MODEL`.
+- **Embeddings API:** derived from `AI_API_URL` (for Gemini: `https://generativelanguage.googleapis.com/v1beta/openai/embeddings`), called in `backend/app/services/embedding_service.py` using the same `AI_API_KEY`. Default embedding model is `gemini-embedding-001` for Gemini endpoints and `text-embedding-3-small` for OpenAI; override with `AI_EMBEDDING_MODEL`/`AI_EMBEDDING_URL`. No local embedding model is used.
 
 ### Local backend endpoints
 
-- **`POST /api/chat`** — JSON body `{ "message": "...", "files": ["saved-name.pdf"] }` (`message` 1–4000 chars; `files` optional, max 20 saved filenames from `/api/upload`), returns `{ "reply": "..." }`. If PDF files are listed, their text is extracted with PyMuPDF (up to 30,000 characters total across the attached PDFs) and included in the prompt to the AI; pages without selectable text (scanned/image-only pages) are OCR'd with RapidOCR on PyMuPDF-rendered page images (up to 20 OCR pages), which can take longer (roughly a few seconds per page). Image files (`.jpg`/`.jpeg`, `.png`, `.webp`, `.gif`, `.bmp`, `.tif`/`.tiff`, `.heic`/`.heif`/`.hif`, `.avif`, `.ico`, `.tga`, `.ppm`/`.pgm`/`.pbm`, `.pcx`, or image data with another/unknown extension) are normalized with Pillow (EXIF orientation applied, resized to max 2048 px, converted to JPEG/PNG when needed) and sent to the configured AI model as vision inputs (`image_url` content parts). Limits: max 5 images per message, 4 MB per image after normalization, 14 MB total. Other file types are ignored for answering. The configured model must support image input (the current `gemini-3.5-flash-lite` does).
+- **`POST /api/chat`** — JSON body `{ "message": "...", "files": ["saved-name.pdf"] }` (`message` 1–4000 chars; `files` optional, max 20 saved filenames from `/api/upload`), returns `{ "reply": "..." }`.
+  - If `files` are listed, any PDFs/images not already indexed are ingested first (extracted, chunked, embedded, stored in ChromaDB). PDF text is extracted with PyMuPDF (30,000-character cap per PDF; scanned pages OCR'd with RapidOCR, up to 20 OCR pages at 150 DPI). Image files (`.jpg`/`.jpeg`, `.png`, `.webp`, `.gif`, `.bmp`, `.tif`/`.tiff`, `.heic`/`.heif`/`.hif`, `.avif`, `.ico`, `.tga`, `.ppm`/`.pgm`/`.pbm`, `.pcx`, or image data with another/unknown extension) are normalized with Pillow (EXIF orientation, max 2048 px, converted to JPEG/PNG when needed; max 5 images per message, 4 MB each, 14 MB total) and sent to the vision model as `image_url` parts. A Gemini vision call also extracts their text/information for indexing.
+  - Retrieval: the question is embedded with the configured embedding model and the top 10 matching chunks (max 12,000 characters) are retrieved from ChromaDB and added to the prompt. When `files` are attached, retrieval is filtered to those files; without attachments, retrieval searches all indexed uploaded documents. Chunks are 1,000 characters with 200-character overlap.
+  - Other file types are ignored for answering. The configured chat model must support image input (the current `gemini-3.5-flash-lite` does).
 - **`POST /api/upload`** — multipart form field `file` (files selected in the UI are staged above the input and sent one per request when you press Enter/Send).
   - Saves files to `basic-ai-chatbot/backend/uploads/` (created automatically, gitignored). Filenames are sanitized; duplicates get `_1`, `_2`, ... suffixes. Max size is 10 MB per file.
+  - After saving, PDFs and images are indexed into ChromaDB (`backend/chroma_db/`, auto-created, gitignored): extracted text is chunked, embedded via the embeddings API, and stored with filename/chunk metadata. Indexing is best-effort at upload time; if it fails, the upload still succeeds and chat retries indexing when the file is attached. Non-PDF/non-image files are stored only.
   - Success: `200 { "message": "File uploaded successfully: <saved-name>", "filename": "<saved-name>" }`. Errors use FastAPI's `{ "detail": "..." }` with 400 (empty/invalid name), 413 (too large), 422 (missing file), or 500 (save failure).
-  - Uploaded files are stored; PDF text and image data are read only when a question is submitted with the attachment. Image-only/scanned PDF pages are OCR'd automatically; if no text can be extracted even after OCR (for example, a blank PDF), the endpoint returns a 400 error (`No readable text was found...`). Corrupt images, more than 5 images, or images over the total size limit return a readable 400 error.
+  - Indexed PDF/image data is read during chat/retrieval. Image-only/scanned PDF pages are OCR'd automatically; if no text can be extracted even after OCR (for example, a blank PDF), chat returns a 400 error (`No readable text was found...`). Corrupt images, more than 5 images, or images over the total size limit return a readable 400 error in chat.
 
 ### Backend environment variables
 
@@ -86,9 +98,11 @@ They are loaded with `python-dotenv` and read in `backend/app/config.py`.
 
 | Variable | Required | Default | Where it is used | Purpose |
 | --- | --- | --- | --- | --- |
-| `AI_API_KEY` | **Yes** | none (empty) | `backend/app/config.py` -> `backend/app/services/ai_service.py` | Sent as `Authorization: Bearer <key>` to the AI API. If empty, the API responds with HTTP 503 and a clear message. |
-| `AI_API_URL` | No | `https://api.openai.com/v1/chat/completions` | `backend/app/config.py` -> `backend/app/services/ai_service.py` | Full URL of the Chat Completions endpoint. |
-| `AI_MODEL` | No | `gpt-4o-mini` | `backend/app/config.py` -> `backend/app/services/ai_service.py` | Model name sent in the request body. |
+| `AI_API_KEY` | **Yes** | none (empty) | `backend/app/config.py` -> `backend/app/services/ai_client.py`, `embedding_service.py` | Sent as `Authorization: Bearer <key>` to the chat/vision API and the embeddings API. If empty, the API responds with HTTP 503 and a clear message. |
+| `AI_API_URL` | No | `https://api.openai.com/v1/chat/completions` | `backend/app/config.py` -> `backend/app/services/ai_client.py` | Full URL of the Chat Completions endpoint. Also used to derive the default embeddings URL by replacing `/chat/completions` with `/embeddings`. |
+| `AI_MODEL` | No | `gpt-4o-mini` | `backend/app/config.py` -> `backend/app/services/ai_client.py` | Chat/vision model name sent in the request body. |
+| `AI_EMBEDDING_URL` | No | derived from `AI_API_URL` (OpenAI fallback: `https://api.openai.com/v1/embeddings`) | `backend/app/config.py` -> `backend/app/services/embedding_service.py` | Full URL of the embeddings endpoint used for ChromaDB ingestion/retrieval. |
+| `AI_EMBEDDING_MODEL` | No | `gemini-embedding-001` when `AI_API_URL` is a `generativelanguage.googleapis.com` URL, otherwise `text-embedding-3-small` | `backend/app/config.py` -> `backend/app/services/embedding_service.py` | Embedding model name sent in the request body. |
 | `FRONTEND_ORIGIN` | No | `http://localhost:5173` | `backend/app/config.py` -> `backend/app/main.py` | Origin allowed by CORS (`CORSMiddleware`). |
 
 Example for Google Gemini (OpenAI-compatible endpoint) in `backend/.env`:
@@ -97,6 +111,8 @@ Example for Google Gemini (OpenAI-compatible endpoint) in `backend/.env`:
 AI_API_URL=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
 AI_MODEL=gemini-3.5-flash-lite
 ```
+
+With that URL, the embeddings endpoint (`.../v1beta/openai/embeddings`) and model (`gemini-embedding-001`) are derived automatically using the same `AI_API_KEY`; no extra key or local embedding model is needed. Optional overrides are documented in `backend/.env.example`.
 
 ### Frontend environment variable
 
@@ -189,8 +205,9 @@ Open `http://localhost:5173` in your browser. Vite is configured to always use p
 
 - Type a question and press **Enter** (or click **Send**). Use **Shift + Enter** for a new line.
 - Click the paperclip button to attach one or more files. Attached files appear as chips above the input box; you can remove them, add more, and type an optional message. Nothing is uploaded until you press **Enter** or **Send**.
-- When you submit with attachments, each file is uploaded and a success or error message appears in the conversation. If you also typed a message, it is sent to the AI after the uploads finish; any attached PDFs are read with PyMuPDF (with OCR for scanned pages) and images are sent to the AI model as vision inputs, so the AI can answer your question using their content. Scanned PDFs take longer because each page is OCR'd.
-- Attaching images without typing a question automatically asks the AI to extract all information from the attached image(s). Attaching a PDF without typing a question only uploads/stores the file (no AI call). Other non-PDF, non-image attachments are stored but not read for answering.
+- When you submit with attachments, each file is uploaded and a success or error message appears in the conversation. Uploading a PDF or image also extracts, chunks, embeds, and stores its content in ChromaDB for retrieval (scanned PDFs take longer because each page is OCR'd; images are read with Gemini vision). If you also typed a message, it is sent to the AI after the uploads finish; the relevant chunks retrieved from ChromaDB (and any attached images directly) are used to answer your question.
+- After a PDF or image has been uploaded/indexed, you can ask follow-up questions about it without attaching it again; chat retrieves relevant chunks from all indexed uploaded documents.
+- Attaching images without typing a question automatically asks the AI to extract all information from the attached image(s). Attaching a PDF without typing a question only uploads/indexes the file (no chat reply). Other non-PDF, non-image attachments are stored but not read for answering.
 - A typing indicator appears while the AI response is loading.
 - **New Chat** clears the conversation and the input box and focuses the input.
 - **Clear conversation** empties the conversation.
@@ -217,11 +234,13 @@ npm run preview
 | Upload fails with "The uploaded file is empty." or "invalid name" | Select a non-empty file with a normal filename. |
 | Chat with a PDF shows "No readable text was found in the PDF file..." | The PDF has no extractable text even after OCR (for example, a blank page or an unreadable scan). Use a clearer PDF or one with selectable text. |
 | Chat with a PDF shows "Could not read the PDF file..." or "Attached file not found..." | The file is corrupt, password-protected, or no longer in `backend/uploads/`. Re-attach and upload it again. |
-| Scanned PDF answers take a long time | Image-only PDF pages are OCR'd with RapidOCR (up to 20 pages, 30,000 extracted characters), which takes a few seconds per page. |
+| Scanned PDF uploads/answers take a long time | Image-only PDF pages are OCR'd with RapidOCR (up to 20 pages, 30,000 extracted characters), which takes a few seconds per page; embedding chunks also adds a small delay. |
 | Chat with an image shows "Could not read the image file..." | The file is corrupt or not actually a supported image. Re-export it as JPEG/PNG and try again. |
 | Chat with images shows "Too many image attachments..." or "too large in total" | Send at most 5 images per message; images are resized to max 2048 px and converted when needed, with a 14 MB total limit per message. |
 | Image questions fail with an AI service error | The configured `AI_MODEL` must support vision/image inputs. Use a vision-capable model (for example, the current Gemini model) in `backend/.env`. |
-| Backend fails to start with a `python-multipart`, `pymupdf`, `rapidocr`, `PIL`, or `pillow_heif` error | Reinstall backend dependencies: `pip install -r requirements.txt` (in `backend/` or the repo root). |
+| Embedding/search errors mention "embedding service" or "uploaded documents" | Check `AI_API_KEY`, `AI_EMBEDDING_URL`, and `AI_EMBEDDING_MODEL` in `backend/.env` (defaults derive from `AI_API_URL`). If you changed embedding models and see dimension errors, delete `backend/chroma_db/` to reset the index and re-upload documents. |
+| Follow-up question without attachments says information was not found | Make sure the document was uploaded/indexed successfully; attach it again to retry indexing. Previously uploaded files from before this feature are indexed the next time they are attached in chat. |
+| Backend fails to start with a `python-multipart`, `pymupdf`, `rapidocr`, `PIL`, `pillow_heif`, or `chromadb` error | Reinstall backend dependencies: `pip install -r requirements.txt` (in `backend/` or the repo root). |
 | Browser console reports a CORS error | Make sure you opened the app at `http://localhost:5173` (not `127.0.0.1` or another port) or update `FRONTEND_ORIGIN` in `backend/.env` and restart Uvicorn. |
 | Port 5173 is already in use | Vite is set to fail instead of switching ports so CORS stays correct. Free port 5173, or change `server.port` in `frontend/vite.config.js` and `FRONTEND_ORIGIN` in `backend/.env` together. |
 
@@ -229,7 +248,8 @@ npm run preview
 
 - Request limit: 1 to 4000 characters per message.
 - Upload limit: 10 MB per file, any file type; files are staged in the composer and stored in `backend/uploads/` only when submitted. Filename is sanitized and de-duplicated; uploads are ignored by git.
-- PDF answering: when a question is submitted with PDF attachments, `backend/app/services/pdf_service.py` extracts digital text with PyMuPDF and falls back to OCR with RapidOCR for image-only pages (30,000-character cap across attached PDFs, up to 20 OCR pages at 150 DPI); `ai_service.py` includes the text in the prompt. Missing/corrupt/empty-text PDFs return a readable 400 error shown in the chat.
-- Image answering (Gemini vision): `backend/app/services/image_service.py` reads attached images (JPEG, PNG, WebP, HEIC/HEIF, GIF, BMP, TIFF, AVIF, ICO, TGA, PPM/PGM/PBM, PCX), applies EXIF orientation, resizes to max 2048 px, converts to JPEG/PNG as needed, and `ai_service.py` sends them as base64 `image_url` content parts to the configured OpenAI-compatible model (max 5 images, 4 MB each, 14 MB total). Submitting images with no typed text automatically asks the AI to extract all information from them.
+- Document retrieval pipeline (RAG): uploads of PDFs/images are extracted, chunked (1,000 characters with 200-character overlap), embedded through the configured embeddings API (Gemini `gemini-embedding-001` by default for the Gemini endpoint, using the same `AI_API_KEY`), and stored in `backend/chroma_db/` (ChromaDB, persistent, gitignored). Chat embeds the question and retrieves the top 10 chunks (max 12,000 characters); retrieval is filtered to attached files when `files` are provided and searches all indexed documents otherwise. No separate/local embedding model is used.
+- PDF extraction: `backend/app/services/pdf_service.py` extracts digital text with PyMuPDF and falls back to OCR with RapidOCR for image-only pages (30,000-character cap per PDF, up to 20 OCR pages at 150 DPI); `rag_service.py` chunks the text for ChromaDB. Missing/corrupt/empty-text PDFs return a readable 400 error shown in the chat.
+- Image answering (Gemini vision): `backend/app/services/image_service.py` reads images (JPEG, PNG, WebP, HEIC/HEIF, GIF, BMP, TIFF, AVIF, ICO, TGA, PPM/PGM/PBM, PCX), applies EXIF orientation, resizes to max 2048 px, converts to JPEG/PNG as needed. `vision_service.py` extracts text/information from images for indexing; attached images are also sent directly as base64 `image_url` content parts to the configured OpenAI-compatible model (max 5 images, 4 MB each, 14 MB total). Submitting images with no typed text automatically asks the AI to extract all information from them.
 - The backend times out AI API calls after 60 seconds and returns a readable error message instead of crashing.
-- No database, authentication, chat history, RAG, agents, or local LLM hosting is used.
+- No authentication, chat history, agents, or local LLM hosting is used. The local ChromaDB vector store is the only persistent data beyond uploaded files; delete `backend/chroma_db/` to reset the document index.
