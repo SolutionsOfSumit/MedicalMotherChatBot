@@ -8,3 +8,4 @@ pymupdf==2.3
 rapidocr==3.10.1
 pillow==13.0.0
 pillow-heif==1.9.0
+chromadb==1.5.9

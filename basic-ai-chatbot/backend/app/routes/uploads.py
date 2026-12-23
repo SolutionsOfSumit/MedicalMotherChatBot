@@ -1,3 +1,5 @@
+import asyncio
+import logging
 import re
 from pathlib import Path
 
@@ -5,8 +7,10 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 
 from app.config import UPLOAD_DIR
 from app.schemas.upload import UploadResponse
+from app.services.rag_service import ingest_file
 
 router = APIRouter(tags=["uploads"])
+logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
@@ -66,6 +70,11 @@ async def upload_file(file: UploadFile = File(...)) -> UploadResponse:
     if size == 0:
         destination.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+
+    try:
+        await asyncio.to_thread(ingest_file, destination.name)
+    except Exception as exc:
+        logger.warning("Could not index uploaded file %s: %s", destination.name, exc)
 
     return UploadResponse(
         message=f"File uploaded successfully: {destination.name}",
