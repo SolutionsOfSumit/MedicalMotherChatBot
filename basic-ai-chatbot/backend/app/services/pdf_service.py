@@ -8,6 +8,7 @@ from app.config import UPLOAD_DIR
 
 MAX_EXTRACTED_CHARS = 30000
 OCR_DPI = 150
+PREVIEW_DPI = 144
 MIN_DIGITAL_TEXT_CHARS = 20
 MAX_OCR_PAGES = 20
 
@@ -46,6 +47,44 @@ def _extract_page_text(page: pymupdf.Page, allow_ocr: bool) -> tuple[str, bool, 
     return text, False, False
 
 
+def _extract_pages_from_path(
+    path: Path, remaining_chars: int, remaining_ocr_pages: int
+) -> tuple[list[tuple[int, str]], bool, int]:
+    pages: list[tuple[int, str]] = []
+    truncated = False
+    ocr_used = 0
+
+    try:
+        with pymupdf.open(str(path)) as document:
+            for page_number, page in enumerate(document, start=1):
+                if remaining_chars <= 0:
+                    truncated = True
+                    break
+                text, used_ocr, skipped_ocr = _extract_page_text(
+                    page, ocr_used < remaining_ocr_pages
+                )
+                if used_ocr:
+                    ocr_used += 1
+                elif skipped_ocr:
+                    truncated = True
+                if not text:
+                    continue
+                if len(text) > remaining_chars:
+                    text = text[:remaining_chars].rstrip()
+                    truncated = True
+                if not text:
+                    continue
+                pages.append((page_number, text))
+                remaining_chars -= len(text)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not read the PDF file: {path.name}.",
+        ) from exc
+
+    return pages, truncated, ocr_used
+
+
 def extract_attached_files_text(filenames: list[str]) -> str:
     if not filenames:
         return ""
@@ -68,34 +107,15 @@ def extract_attached_files_text(filenames: list[str]) -> str:
             truncated = True
             break
 
-        parts = []
-        try:
-            with pymupdf.open(str(path)) as document:
-                for page in document:
-                    if remaining_chars <= 0:
-                        truncated = True
-                        break
-                    text, used_ocr, skipped_ocr = _extract_page_text(
-                        page, ocr_pages < MAX_OCR_PAGES
-                    )
-                    if used_ocr:
-                        ocr_pages += 1
-                    elif skipped_ocr:
-                        truncated = True
-                    if not text:
-                        continue
-                    if len(text) > remaining_chars:
-                        text = text[:remaining_chars].rstrip()
-                        truncated = True
-                    parts.append(text)
-                    remaining_chars -= len(text)
-        except Exception as exc:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Could not read the PDF file: {filename}.",
-            ) from exc
+        pages, was_truncated, ocr_used = _extract_pages_from_path(
+            path, remaining_chars, MAX_OCR_PAGES - ocr_pages
+        )
+        truncated = truncated or was_truncated
+        ocr_pages += ocr_used
+        for _, text in pages:
+            remaining_chars -= len(text)
 
-        extracted = "\n\n".join(parts).strip()
+        extracted = "\n\n".join(text for _, text in pages).strip()
         if not extracted:
             raise HTTPException(
                 status_code=400,
@@ -110,3 +130,53 @@ def extract_attached_files_text(filenames: list[str]) -> str:
     if truncated:
         result += "\n\n[PDF content truncated]"
     return result
+
+
+def extract_pdf_pages(filename: str) -> list[tuple[int, str]]:
+    if not filename or Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="Invalid attachment filename.")
+
+    path = UPLOAD_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=400, detail=f"Attached file not found: {filename}.")
+    if path.suffix.lower() != ".pdf":
+        return []
+
+    pages, _, _ = _extract_pages_from_path(
+        path, MAX_EXTRACTED_CHARS, MAX_OCR_PAGES
+    )
+    if not pages:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No readable text was found in the PDF file: {filename}.",
+        )
+    return pages
+
+
+def render_pdf_page(filename: str, page_number: int, dpi: int = PREVIEW_DPI) -> bytes:
+    if not filename or Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="Invalid attachment filename.")
+
+    path = UPLOAD_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=400, detail=f"Attached file not found: {filename}.")
+    if path.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail=f"Not a PDF file: {filename}.")
+
+    try:
+        with pymupdf.open(str(path)) as document:
+            if page_number < 1 or page_number > len(document):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Page {page_number} does not exist in {filename}.",
+                )
+            page = document[page_number - 1]
+            pixmap = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csRGB, alpha=False)
+            return pixmap.tobytes("png")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not read the PDF file: {filename}.",
+        ) from exc

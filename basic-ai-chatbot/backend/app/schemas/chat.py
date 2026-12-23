@@ -35,6 +35,14 @@ class ChatRequest(BaseModel):
         return cleaned_files
 
 
+class SourcePreview(BaseModel):
+    filename: str
+    page: int | None = None
+    kind: str
+
+
 class ChatResponse(BaseModel):
     reply: str
     sources: list[str] = Field(default_factory=list)
+    source_previews: list[SourcePreview] = Field(default_factory=list)
+    show_inline_source: bool = False

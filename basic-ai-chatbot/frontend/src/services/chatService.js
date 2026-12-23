@@ -85,5 +85,53 @@ export async function sendMessage(message, files = []) {
       )
     : [];
 
-  return { reply: data.reply, sources };
+  const sourcePreviews = [];
+  const seenPreviews = new Set();
+  if (Array.isArray(data.source_previews)) {
+    for (const rawPreview of data.source_previews) {
+      if (!rawPreview || typeof rawPreview !== 'object') {
+        continue;
+      }
+      const filename =
+        typeof rawPreview.filename === 'string' ? rawPreview.filename.trim() : '';
+      if (!filename) {
+        continue;
+      }
+      const kind = rawPreview.kind === 'image' ? 'image' : 'pdf';
+      let page = null;
+      if (kind === 'pdf') {
+        const parsedPage = Number(rawPreview.page);
+        page = Number.isInteger(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+      }
+      const key = `${kind}:${filename}:${page ?? ''}`;
+      if (seenPreviews.has(key)) {
+        continue;
+      }
+      seenPreviews.add(key);
+      sourcePreviews.push({ filename, kind, page });
+    }
+  }
+
+  const showInlineSource = data.show_inline_source === true;
+
+  return { reply: data.reply, sources, sourcePreviews, showInlineSource };
+}
+
+export function getSourcePreviewUrl(preview) {
+  const params = new URLSearchParams();
+  params.set('filename', preview.filename);
+  if (preview.kind === 'pdf') {
+    params.set('page', String(preview.page || 1));
+  }
+  return `${API_BASE_URL}/api/source-preview?${params.toString()}`;
+}
+
+export function getSourceFileUrl(preview) {
+  const params = new URLSearchParams();
+  params.set('filename', preview.filename);
+  const baseUrl = `${API_BASE_URL}/api/source-file?${params.toString()}`;
+  if (preview.kind === 'pdf') {
+    return `${baseUrl}#page=${preview.page || 1}`;
+  }
+  return baseUrl;
 }

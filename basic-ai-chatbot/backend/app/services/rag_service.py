@@ -8,7 +8,7 @@ from app.services.ai_client import request_chat_completion
 from app.services.chunking_service import chunk_text
 from app.services.embedding_service import embed_texts
 from app.services.image_service import extract_attached_images
-from app.services.pdf_service import extract_attached_files_text
+from app.services.pdf_service import extract_pdf_pages
 from app.services.vector_store import (
     count_chunks,
     has_file,
@@ -40,23 +40,30 @@ def _validate_filename(filename: str) -> None:
         raise HTTPException(status_code=400, detail="Invalid attachment filename.")
 
 
-def _extract_pdf_text(filename: str) -> str:
-    text = extract_attached_files_text([filename])
-    header = f"--- {filename} ---\n"
-    if text.startswith(header):
-        text = text[len(header) :]
-    return text.replace("\n\n[PDF content truncated]", "").strip()
+def _extract_pdf_chunks(filename: str) -> tuple[list[str], list[int | None]]:
+    chunks: list[str] = []
+    pages: list[int | None] = []
+    for page_number, page_text in extract_pdf_pages(filename):
+        for chunk in chunk_text(page_text):
+            chunks.append(chunk)
+            pages.append(page_number)
+    return chunks, pages
 
 
-def _extract_file_content(filename: str) -> tuple[str, str] | None:
+def _extract_file_chunks(
+    filename: str,
+) -> tuple[str, list[str], list[int | None]] | None:
     path = UPLOAD_DIR / filename
     if path.suffix.lower() == ".pdf":
-        return _extract_pdf_text(filename), "pdf"
+        chunks, pages = _extract_pdf_chunks(filename)
+        return "pdf", chunks, pages
 
     images = extract_attached_images([filename])
     if not images:
         return None
-    return extract_image_information(images[0]).strip(), "image"
+    text = extract_image_information(images[0]).strip()
+    chunks = chunk_text(text)
+    return "image", chunks, [None] * len(chunks)
 
 
 def ingest_file(filename: str) -> int:
@@ -67,18 +74,19 @@ def ingest_file(filename: str) -> int:
     if has_file(filename):
         return 0
 
-    content = _extract_file_content(filename)
+    content = _extract_file_chunks(filename)
     if content is None:
         return 0
 
-    text, source_type = content
-    chunks = chunk_text(text)
+    source_type, chunks, pages = content
     if not chunks:
         return 0
 
     embeddings = embed_texts(chunks)
     try:
-        replace_file_chunks(filename, source_type, chunks, embeddings)
+        replace_file_chunks(
+            filename, source_type, chunks, embeddings, pages=pages
+        )
     except Exception as exc:
         logger.exception("Could not store chunks for %s", filename)
         raise HTTPException(
@@ -93,12 +101,28 @@ def ensure_files_ingested(filenames: list[str]) -> None:
         ingest_file(filename)
 
 
-def retrieve_context_with_sources(
+def _source_preview(result: dict) -> dict | None:
+    filename = str(result.get("filename") or "").strip()
+    if not filename:
+        return None
+    source_type = str(result.get("source_type") or "").strip().lower()
+    kind = "pdf" if source_type == "pdf" or filename.lower().endswith(".pdf") else "image"
+    if kind != "pdf":
+        return {"filename": filename, "page": None, "kind": "image"}
+    raw_page = result.get("page")
+    try:
+        page = int(raw_page) if raw_page is not None else 1
+    except (TypeError, ValueError):
+        page = 1
+    return {"filename": filename, "page": max(page, 1), "kind": "pdf"}
+
+
+def retrieve_context_with_source_previews(
     query: str, filenames: list[str] | None = None
-) -> tuple[str, list[str]]:
+) -> tuple[str, list[str], list[dict]]:
     try:
         if count_chunks() == 0:
-            return "", []
+            return "", [], []
     except Exception as exc:
         logger.exception("Could not read the vector store")
         raise HTTPException(
@@ -120,6 +144,8 @@ def retrieve_context_with_sources(
 
     sections = []
     sources = []
+    previews = []
+    seen_previews = set()
     remaining = MAX_RETRIEVED_CHARS
     for result in results:
         text = result["text"].strip()
@@ -133,11 +159,24 @@ def retrieve_context_with_sources(
         sections.append(f"--- {filename} (chunk {result['chunk_index']}) ---\n{text}")
         if filename and filename not in sources:
             sources.append(filename)
+        preview = _source_preview(result)
+        if preview is not None:
+            key = (preview["filename"], preview["page"], preview["kind"])
+            if key not in seen_previews:
+                seen_previews.add(key)
+                previews.append(preview)
         remaining -= len(text)
         if remaining <= 0:
             break
 
-    return "\n\n".join(sections), sources
+    return "\n\n".join(sections), sources, previews
+
+
+def retrieve_context_with_sources(
+    query: str, filenames: list[str] | None = None
+) -> tuple[str, list[str]]:
+    context, sources, _ = retrieve_context_with_source_previews(query, filenames)
+    return context, sources
 
 
 def retrieve_context(query: str, filenames: list[str] | None = None) -> str:
@@ -162,11 +201,20 @@ def generate_grounded_answer(question: str, context: str) -> str:
     return request_chat_completion(messages)
 
 
+def answer_question_with_source_previews(
+    question: str, filenames: list[str] | None = None
+) -> tuple[str, list[str], list[dict]]:
+    context, sources, previews = retrieve_context_with_source_previews(
+        question, filenames
+    )
+    return generate_grounded_answer(question, context), sources, previews
+
+
 def answer_question_with_sources(
     question: str, filenames: list[str] | None = None
 ) -> tuple[str, list[str]]:
-    context, sources = retrieve_context_with_sources(question, filenames)
-    return generate_grounded_answer(question, context), sources
+    reply, sources, _ = answer_question_with_source_previews(question, filenames)
+    return reply, sources
 
 
 def answer_question(question: str, filenames: list[str] | None = None) -> str:

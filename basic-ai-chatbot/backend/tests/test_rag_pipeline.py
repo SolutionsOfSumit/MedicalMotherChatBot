@@ -16,6 +16,7 @@ import pymupdf
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.routes import previews as previews_route
 from app.routes import uploads as uploads_route
 from app.services import (
     ai_service,
@@ -56,6 +57,7 @@ class RagPipelineTestCase(unittest.TestCase):
             patch.object(rag_service, "UPLOAD_DIR", self.upload_dir),
             patch.object(pdf_service, "UPLOAD_DIR", self.upload_dir),
             patch.object(image_service, "UPLOAD_DIR", self.upload_dir),
+            patch.object(previews_route, "UPLOAD_DIR", self.upload_dir),
             patch.object(uploads_route, "UPLOAD_DIR", self.upload_dir),
             patch.object(vector_store, "CHROMA_DIR", self.chroma_dir),
             patch.object(rag_service, "embed_texts", new=hash_embed_texts),
@@ -186,6 +188,15 @@ class RagPipelineTestCase(unittest.TestCase):
         self.assertIn("--- synthetic_patient_a.pdf (chunk 0) ---", context)
         self.assertIn("Type 2 diabetes mellitus", context)
         self.assertIn("Metformin 500 mg twice daily", context)
+
+        _, sources, previews = rag_service.retrieve_context_with_source_previews(
+            "What is Synthetic Patient A's diagnosis and current medication?"
+        )
+        self.assertIn("synthetic_patient_a.pdf", sources)
+        self.assertIn(
+            {"filename": "synthetic_patient_a.pdf", "page": 1, "kind": "pdf"},
+            previews,
+        )
 
         with patch.object(
             rag_service, "request_chat_completion", return_value="Grounded test answer."
@@ -537,6 +548,14 @@ class RagPipelineTestCase(unittest.TestCase):
             {
                 "reply": "Grounded API reply.",
                 "sources": ["synthetic_patient_a.pdf"],
+                "source_previews": [
+                    {
+                        "filename": "synthetic_patient_a.pdf",
+                        "page": 1,
+                        "kind": "pdf",
+                    }
+                ],
+                "show_inline_source": False,
             },
         )
         messages = chat.call_args.args[0]
@@ -558,7 +577,13 @@ class RagPipelineTestCase(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(
-            response.json(), {"reply": "General reply.", "sources": []}
+            response.json(),
+            {
+                "reply": "General reply.",
+                "sources": [],
+                "source_previews": [],
+                "show_inline_source": False,
+            },
         )
         messages = chat.call_args.args[0]
         self.assertEqual(messages[0]["content"], ai_service.SYSTEM_PROMPT)
@@ -570,33 +595,305 @@ class RagPipelineTestCase(unittest.TestCase):
             ai_service, "extract_attached_images", return_value=[image]
         ), patch.object(
             ai_service,
-            "retrieve_context_with_sources",
-            return_value=("--- doc.pdf (chunk 0) ---\ndoc text", ["doc.pdf"]),
+            "retrieve_context_with_source_previews",
+            return_value=(
+                "--- doc.pdf (chunk 0) ---\ndoc text",
+                ["doc.pdf"],
+                [{"filename": "doc.pdf", "page": 2, "kind": "pdf"}],
+            ),
         ), patch.object(
             ai_service, "request_chat_completion", return_value="Image and doc answer."
         ):
-            reply, sources = asyncio.run(
-                ai_service.generate_reply_with_sources(
+            reply, sources, previews = asyncio.run(
+                ai_service.generate_reply_with_source_previews(
                     "What does this show?", ["photo.png", "doc.pdf"]
                 )
             )
         self.assertEqual(reply, "Image and doc answer.")
         self.assertEqual(sources, ["photo.png", "doc.pdf"])
+        self.assertEqual(
+            previews,
+            [
+                {"filename": "photo.png", "page": None, "kind": "image"},
+                {"filename": "doc.pdf", "page": 2, "kind": "pdf"},
+            ],
+        )
 
         with patch.object(ai_service, "ensure_files_ingested"), patch.object(
             ai_service, "extract_attached_images", return_value=[image]
         ), patch.object(
-            ai_service, "retrieve_context_with_sources", return_value=("", [])
+            ai_service, "retrieve_context_with_source_previews", return_value=("", [], [])
         ), patch.object(
             ai_service, "request_chat_completion", return_value="Image only answer."
         ):
-            reply, sources = asyncio.run(
-                ai_service.generate_reply_with_sources(
+            reply, sources, previews = asyncio.run(
+                ai_service.generate_reply_with_source_previews(
                     "What does this show?", ["photo.png"]
                 )
             )
         self.assertEqual(reply, "Image only answer.")
         self.assertEqual(sources, ["photo.png"])
+        self.assertEqual(
+            previews, [{"filename": "photo.png", "page": None, "kind": "image"}]
+        )
+
+    def test_chat_endpoint_returns_image_source_preview(self) -> None:
+        image = {"filename": "synthetic_image.png", "data_url": "data:image/png;base64,AAAA"}
+        with patch.object(ai_service, "AI_API_KEY", "test-key"), patch.object(
+            ai_service, "ensure_files_ingested"
+        ), patch.object(
+            ai_service, "extract_attached_images", return_value=[image]
+        ), patch.object(
+            ai_service,
+            "retrieve_context_with_source_previews",
+            return_value=("", [], []),
+        ), patch.object(
+            ai_service, "request_chat_completion", return_value="Image API reply."
+        ):
+            with TestClient(app) as client:
+                response = client.post(
+                    "/api/chat",
+                    json={
+                        "message": "What does this image show?",
+                        "files": ["synthetic_image.png"],
+                    },
+                )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json(),
+            {
+                "reply": "Image API reply.",
+                "sources": ["synthetic_image.png"],
+                "source_previews": [
+                    {
+                        "filename": "synthetic_image.png",
+                        "page": None,
+                        "kind": "image",
+                    }
+                ],
+                "show_inline_source": False,
+            },
+        )
+
+    def test_show_source_request_returns_inline_preview(self) -> None:
+        for message in (
+            "show me the source",
+            "Can you show me the source please?",
+            "display the sources",
+            "open the pdf",
+        ):
+            self.assertTrue(ai_service.is_show_source_request(message))
+        for message in (
+            "What does the source say about medication?",
+            "What does this image show?",
+            "Summarize the uploaded document.",
+        ):
+            self.assertFalse(ai_service.is_show_source_request(message))
+
+        preview = [
+            {"filename": "synthetic_patient_a.pdf", "page": 2, "kind": "pdf"}
+        ]
+        with patch.object(
+            ai_service, "extract_attached_images", return_value=[]
+        ), patch.object(
+            ai_service,
+            "retrieve_context_with_source_previews",
+            return_value=(
+                "--- synthetic_patient_a.pdf (chunk 0) ---\ntext",
+                ["synthetic_patient_a.pdf"],
+                preview,
+            ),
+        ), patch.object(
+            ai_service,
+            "request_chat_completion",
+            side_effect=AssertionError("Chat must not be called for show-source requests."),
+        ):
+            reply, sources, previews, show_inline_source = asyncio.run(
+                ai_service.generate_reply_with_source_details("show me the source")
+            )
+        self.assertEqual(reply, ai_service.SHOW_SOURCE_REPLY)
+        self.assertEqual(sources, ["synthetic_patient_a.pdf"])
+        self.assertEqual(previews, preview)
+        self.assertTrue(show_inline_source)
+
+        image = {"filename": "synthetic_image.png", "data_url": "data:image/png;base64,AAAA"}
+        with patch.object(ai_service, "AI_API_KEY", "test-key"), patch.object(
+            ai_service, "ensure_files_ingested"
+        ), patch.object(
+            ai_service, "extract_attached_images", return_value=[image]
+        ), patch.object(
+            ai_service,
+            "retrieve_context_with_source_previews",
+            return_value=("", [], []),
+        ), patch.object(
+            ai_service,
+            "request_chat_completion",
+            side_effect=AssertionError("Chat must not be called for show-source requests."),
+        ):
+            with TestClient(app) as client:
+                response = client.post(
+                    "/api/chat",
+                    json={
+                        "message": "Show me the source",
+                        "files": ["synthetic_image.png"],
+                    },
+                )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            response.json(),
+            {
+                "reply": ai_service.SHOW_SOURCE_REPLY,
+                "sources": ["synthetic_image.png"],
+                "source_previews": [
+                    {
+                        "filename": "synthetic_image.png",
+                        "page": None,
+                        "kind": "image",
+                    }
+                ],
+                "show_inline_source": True,
+            },
+        )
+
+        with patch.object(
+            ai_service, "extract_attached_images", return_value=[]
+        ), patch.object(
+            ai_service,
+            "retrieve_context_with_source_previews",
+            return_value=("", [], []),
+        ), patch.object(
+            ai_service,
+            "request_chat_completion",
+            side_effect=AssertionError("Chat must not be called for show-source requests."),
+        ):
+            reply, sources, previews, show_inline_source = asyncio.run(
+                ai_service.generate_reply_with_source_details("show me the source")
+            )
+        self.assertEqual(reply, ai_service.SHOW_SOURCE_UNAVAILABLE_REPLY)
+        self.assertEqual(sources, [])
+        self.assertEqual(previews, [])
+        self.assertFalse(show_inline_source)
+
+    def test_pdf_page_metadata_and_source_preview_endpoint(self) -> None:
+        from PIL import Image
+
+        self.write_pdf(
+            self.upload_dir / "synthetic_multipage.pdf",
+            [
+                "SYNTHETIC MULTIPAGE RECORD - NOT A REAL PATIENT. "
+                "Page one: Patient E has a diagnosis of asthma and uses a "
+                "salbutamol inhaler as needed.",
+                "SYNTHETIC MULTIPAGE RECORD - NOT A REAL PATIENT. "
+                "Page two: Patient E reports a known allergy to penicillin "
+                "and no other allergies.",
+            ],
+        )
+        self.assertEqual(rag_service.ingest_file("synthetic_multipage.pdf"), 2)
+
+        query_embedding = hash_embed_texts(["Patient E allergy penicillin"])[0]
+        results = vector_store.query_chunks(query_embedding, 10)
+        page_by_text = {result["text"]: result["page"] for result in results}
+        page_one_text = next(text for text in page_by_text if "Page one" in text)
+        page_two_text = next(text for text in page_by_text if "Page two" in text)
+        self.assertEqual(page_by_text[page_one_text], 1)
+        self.assertEqual(page_by_text[page_two_text], 2)
+
+        context, sources, previews = rag_service.retrieve_context_with_source_previews(
+            "What allergy does Patient E report on page two?"
+        )
+        self.assertEqual(sources, ["synthetic_multipage.pdf"])
+        self.assertEqual(
+            {(preview["filename"], preview["page"], preview["kind"]) for preview in previews},
+            {
+                ("synthetic_multipage.pdf", 1, "pdf"),
+                ("synthetic_multipage.pdf", 2, "pdf"),
+            },
+        )
+        self.assertIn("Page one", context)
+        self.assertIn("Page two", context)
+
+        image_path = self.upload_dir / "synthetic_photo.png"
+        Image.new("RGB", (64, 48), (120, 180, 220)).save(image_path)
+        (self.upload_dir / "broken.pdf").write_bytes(b"not a pdf")
+
+        with TestClient(app) as client:
+            page_one = client.get(
+                "/api/source-preview",
+                params={"filename": "synthetic_multipage.pdf", "page": 1},
+            )
+            page_two = client.get(
+                "/api/source-preview",
+                params={"filename": "synthetic_multipage.pdf", "page": 2},
+            )
+            default_page = client.get(
+                "/api/source-preview",
+                params={"filename": "synthetic_multipage.pdf"},
+            )
+            missing_page = client.get(
+                "/api/source-preview",
+                params={"filename": "synthetic_multipage.pdf", "page": 3},
+            )
+            image_preview = client.get(
+                "/api/source-preview",
+                params={"filename": "synthetic_photo.png"},
+            )
+            source_pdf_file = client.get(
+                "/api/source-file",
+                params={"filename": "synthetic_multipage.pdf"},
+            )
+            source_image_file = client.get(
+                "/api/source-file",
+                params={"filename": "synthetic_photo.png"},
+            )
+            missing_preview = client.get(
+                "/api/source-preview",
+                params={"filename": "missing.pdf", "page": 1},
+            )
+            broken_preview = client.get(
+                "/api/source-preview",
+                params={"filename": "broken.pdf", "page": 1},
+            )
+            unsafe_preview = client.get(
+                "/api/source-preview",
+                params={"filename": "../source.pdf", "page": 1},
+            )
+
+        for response in (page_one, page_two, default_page):
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.headers["content-type"], "image/png")
+            self.assertTrue(response.content.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(image_preview.status_code, 200, image_preview.text)
+        self.assertEqual(image_preview.headers["content-type"], "image/png")
+        self.assertTrue(image_preview.content.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(source_pdf_file.status_code, 200, source_pdf_file.text)
+        self.assertEqual(source_pdf_file.headers["content-type"], "application/pdf")
+        self.assertEqual(
+            source_pdf_file.headers["content-disposition"], "inline"
+        )
+        self.assertEqual(
+            source_pdf_file.content,
+            (self.upload_dir / "synthetic_multipage.pdf").read_bytes(),
+        )
+        self.assertEqual(source_image_file.status_code, 400)
+        self.assertEqual(
+            source_image_file.json()["detail"],
+            "Not a PDF file: synthetic_photo.png.",
+        )
+        self.assertEqual(missing_page.status_code, 400)
+        self.assertIn("Page 3 does not exist", missing_page.json()["detail"])
+        self.assertEqual(missing_preview.status_code, 400)
+        self.assertEqual(
+            missing_preview.json()["detail"],
+            "Attached file not found: missing.pdf.",
+        )
+        self.assertEqual(broken_preview.status_code, 400)
+        self.assertEqual(
+            broken_preview.json()["detail"],
+            "Could not read the PDF file: broken.pdf.",
+        )
+        self.assertEqual(unsafe_preview.status_code, 400)
+        self.assertEqual(unsafe_preview.json()["detail"], "Invalid attachment filename.")
 
 
 if __name__ == "__main__":

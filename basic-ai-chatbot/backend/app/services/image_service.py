@@ -103,6 +103,24 @@ def _normalize_with_pillow(path: Path, original_mime: str | None) -> tuple[bytes
         return None
 
 
+def get_image_preview(filename: str) -> tuple[bytes, str]:
+    if not filename or Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="Invalid attachment filename.")
+
+    path = UPLOAD_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=400, detail=f"Attached file not found: {filename}.")
+
+    mime_type = KNOWN_IMAGE_MIME_TYPES.get(path.suffix.lower())
+    normalized = _normalize_with_pillow(path, mime_type)
+    if normalized is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not read the image file: {filename}.",
+        )
+    return normalized
+
+
 def extract_attached_images(filenames: list[str]) -> list[dict[str, str]]:
     if not filenames:
         return []

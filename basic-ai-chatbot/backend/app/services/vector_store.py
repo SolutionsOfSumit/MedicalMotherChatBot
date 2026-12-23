@@ -47,21 +47,29 @@ def replace_file_chunks(
     source_type: str,
     chunks: list[str],
     embeddings: list[list[float]],
+    pages: list[int | None] | None = None,
 ) -> None:
+    if pages is not None and len(pages) != len(chunks):
+        raise ValueError("pages must match chunks length")
+
+    metadatas = []
+    for index in range(len(chunks)):
+        metadata = {
+            "filename": filename,
+            "chunk_index": index,
+            "source_type": source_type,
+        }
+        if pages is not None and pages[index] is not None:
+            metadata["page"] = int(pages[index])
+        metadatas.append(metadata)
+
     collection = _get_collection()
     collection.delete(where={"filename": filename})
     collection.add(
         ids=[f"{filename}::{index}" for index in range(len(chunks))],
         documents=chunks,
         embeddings=embeddings,
-        metadatas=[
-            {
-                "filename": filename,
-                "chunk_index": index,
-                "source_type": source_type,
-            }
-            for index in range(len(chunks))
-        ],
+        metadatas=metadatas,
     )
 
 
@@ -96,6 +104,8 @@ def query_chunks(
             "text": document,
             "filename": metadata.get("filename", ""),
             "chunk_index": metadata.get("chunk_index", 0),
+            "source_type": metadata.get("source_type", ""),
+            "page": metadata.get("page"),
             "distance": distance,
         }
         for document, metadata, distance in zip(documents, metadatas, distances)
