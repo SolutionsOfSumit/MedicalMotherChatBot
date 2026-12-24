@@ -394,18 +394,58 @@ class RagPipelineTestCase(unittest.TestCase):
                 "/api/upload",
                 files={"file": ("duplicate.pdf", data, "application/pdf")},
             )
-            second = client.post(
+            blocked = client.post(
+                "/api/upload",
+                files={"file": ("duplicate.pdf", data, "application/pdf")},
+            )
+            self.assertEqual(
+                sorted(path.name for path in self.upload_dir.iterdir()),
+                ["duplicate.pdf"],
+            )
+            self.assertEqual(vector_store.count_chunks(), 1)
+            confirmed = client.post(
+                "/api/upload",
+                files={"file": ("duplicate.pdf", data, "application/pdf")},
+                data={"allow_duplicate": "true"},
+            )
+            blocked_again = client.post(
                 "/api/upload",
                 files={"file": ("duplicate.pdf", data, "application/pdf")},
             )
 
         self.assertEqual(first.status_code, 200, first.text)
-        self.assertEqual(second.status_code, 200, second.text)
         self.assertEqual(first.json()["filename"], "duplicate.pdf")
-        self.assertEqual(second.json()["filename"], "duplicate_1.pdf")
+
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.assertEqual(
+            blocked.json(),
+            {
+                "detail": {
+                    "code": "duplicate_file",
+                    "message": (
+                        'A file named "duplicate.pdf" already exists in the database.'
+                    ),
+                    "filename": "duplicate.pdf",
+                    "suggested_filename": "duplicate_1.pdf",
+                }
+            },
+        )
+
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(confirmed.json()["filename"], "duplicate_1.pdf")
         self.assertTrue(vector_store.has_file("duplicate.pdf"))
         self.assertTrue(vector_store.has_file("duplicate_1.pdf"))
         self.assertEqual(vector_store.count_chunks(), 2)
+
+        self.assertEqual(blocked_again.status_code, 409, blocked_again.text)
+        self.assertEqual(
+            blocked_again.json()["detail"]["suggested_filename"],
+            "duplicate_2.pdf",
+        )
+        self.assertEqual(
+            sorted(path.name for path in self.upload_dir.iterdir()),
+            ["duplicate.pdf", "duplicate_1.pdf"],
+        )
 
         for filename in ("duplicate.pdf", "duplicate_1.pdf"):
             context = normalize_ws(

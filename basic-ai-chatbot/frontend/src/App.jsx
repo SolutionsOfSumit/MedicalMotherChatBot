@@ -1,10 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import ChatInput from './components/ChatInput.jsx';
 import ChatWindow from './components/ChatWindow.jsx';
 import ClearRagDialog from './components/ClearRagDialog.jsx';
+import DuplicateFileDialog from './components/DuplicateFileDialog.jsx';
 import LibraryView from './components/LibraryView.jsx';
-import { clearRag, sendMessage, uploadFile } from './services/chatService.js';
+import {
+  DuplicateFileError,
+  clearRag,
+  sendMessage,
+  uploadFile,
+} from './services/chatService.js';
 
 import './App.css';
 
@@ -45,6 +51,8 @@ function App() {
   const [isUploading, setIsUploading] = useState(false);
   const [isClearingRag, setIsClearingRag] = useState(false);
   const [isClearRagDialogOpen, setIsClearRagDialogOpen] = useState(false);
+  const [duplicateFilePrompt, setDuplicateFilePrompt] = useState(null);
+  const duplicateConfirmationRef = useRef(null);
   const [inputKey, setInputKey] = useState(0);
   const [activeTab, setActiveTab] = useState('chat');
   const [theme, setTheme] = useState(getInitialTheme);
@@ -65,6 +73,25 @@ function App() {
     ]);
   };
 
+  const requestDuplicateUploadDecision = (duplicate) =>
+    new Promise((resolve) => {
+      duplicateConfirmationRef.current = resolve;
+      setDuplicateFilePrompt({
+        message: duplicate.message,
+        filename: duplicate.filename,
+        suggestedFilename: duplicate.suggestedFilename,
+      });
+    });
+
+  const resolveDuplicateUploadDecision = (proceed) => {
+    const resolve = duplicateConfirmationRef.current;
+    duplicateConfirmationRef.current = null;
+    setDuplicateFilePrompt(null);
+    if (resolve) {
+      resolve(proceed);
+    }
+  };
+
   const handleSendMessage = async (text, files = []) => {
     if (isLoading || isUploading || (!text && files.length === 0)) {
       return;
@@ -82,7 +109,26 @@ function App() {
       try {
         for (const file of files) {
           try {
-            const uploadResult = await uploadFile(file);
+            let uploadResult;
+            try {
+              uploadResult = await uploadFile(file);
+            } catch (error) {
+              if (!(error instanceof DuplicateFileError)) {
+                throw error;
+              }
+              const proceed = await requestDuplicateUploadDecision(error);
+              if (!proceed) {
+                setMessages((previousMessages) => [
+                  ...previousMessages,
+                  createMessage(
+                    'assistant',
+                    `Upload cancelled: ${error.filename} already exists in the database.`,
+                  ),
+                ]);
+                continue;
+              }
+              uploadResult = await uploadFile(file, { allowDuplicate: true });
+            }
             uploadedFilenames.push(uploadResult.filename);
             setMessages((previousMessages) => [
               ...previousMessages,
@@ -291,6 +337,14 @@ function App() {
           isClearing={isClearingRag}
           onCancel={handleCancelClearRag}
           onConfirm={handleConfirmClearRag}
+        />
+      )}
+
+      {duplicateFilePrompt && (
+        <DuplicateFileDialog
+          duplicate={duplicateFilePrompt}
+          onCancel={() => resolveDuplicateUploadDecision(false)}
+          onConfirm={() => resolveDuplicateUploadDecision(true)}
         />
       )}
     </div>

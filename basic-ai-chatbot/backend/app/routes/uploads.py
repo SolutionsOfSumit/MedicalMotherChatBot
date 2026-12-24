@@ -3,7 +3,7 @@ import logging
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 
 from app.config import UPLOAD_DIR
 from app.schemas.upload import UploadResponse
@@ -37,9 +37,30 @@ def _unique_destination(filename: str) -> Path:
 
 
 @router.post("/upload", response_model=UploadResponse)
-async def upload_file(file: UploadFile = File(...)) -> UploadResponse:
+async def upload_file(
+    file: UploadFile = File(...),
+    allow_duplicate: bool = Form(default=False),
+) -> UploadResponse:
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    destination = _unique_destination(_safe_filename(file.filename))
+    safe_filename = _safe_filename(file.filename)
+    existing_path = UPLOAD_DIR / safe_filename
+
+    if existing_path.exists() and not allow_duplicate:
+        suggested_filename = _unique_destination(safe_filename).name
+        await file.close()
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "duplicate_file",
+                "message": (
+                    f'A file named "{safe_filename}" already exists in the database.'
+                ),
+                "filename": safe_filename,
+                "suggested_filename": suggested_filename,
+            },
+        )
+
+    destination = _unique_destination(safe_filename)
     size = 0
 
     try:

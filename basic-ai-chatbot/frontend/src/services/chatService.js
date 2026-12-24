@@ -1,8 +1,20 @@
 const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 
-export async function uploadFile(file) {
+export class DuplicateFileError extends Error {
+  constructor(message, { filename, suggestedFilename }) {
+    super(message);
+    this.name = 'DuplicateFileError';
+    this.filename = filename;
+    this.suggestedFilename = suggestedFilename;
+  }
+}
+
+export async function uploadFile(file, { allowDuplicate = false } = {}) {
   const formData = new FormData();
   formData.append('file', file);
+  if (allowDuplicate) {
+    formData.append('allow_duplicate', 'true');
+  }
 
   let response;
 
@@ -23,9 +35,32 @@ export async function uploadFile(file) {
   }
 
   if (!response.ok) {
+    const detail = data?.detail;
+    if (
+      response.status === 409 &&
+      detail &&
+      typeof detail === 'object' &&
+      detail.code === 'duplicate_file'
+    ) {
+      const filename =
+        typeof detail.filename === 'string' && detail.filename.trim()
+          ? detail.filename.trim()
+          : typeof file?.name === 'string'
+            ? file.name
+            : 'file';
+      const message =
+        typeof detail.message === 'string' && detail.message.trim()
+          ? detail.message.trim()
+          : `A file named "${filename}" already exists in the database.`;
+      const suggestedFilename =
+        typeof detail.suggested_filename === 'string' && detail.suggested_filename.trim()
+          ? detail.suggested_filename.trim()
+          : '';
+      throw new DuplicateFileError(message, { filename, suggestedFilename });
+    }
     const errorMessage =
-      typeof data?.detail === 'string'
-        ? data.detail
+      typeof detail === 'string'
+        ? detail
         : 'Something went wrong while uploading the file. Please try again.';
     throw new Error(errorMessage);
   }
