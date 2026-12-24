@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pymupdf
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -1020,6 +1021,51 @@ class RagPipelineTestCase(unittest.TestCase):
         self.assertEqual(cleared.status_code, 200, cleared.text)
         self.assertEqual(empty_library.status_code, 200, empty_library.text)
         self.assertEqual(empty_library.json(), {"documents": []})
+
+    def test_delete_single_library_document_removes_file_and_chunks(self) -> None:
+        self.write_patient_pdfs()
+        chunks_a = rag_service.ingest_file("synthetic_patient_a.pdf")
+        chunks_b = rag_service.ingest_file("synthetic_patient_b.pdf")
+        self.assertGreater(chunks_a, 0)
+        self.assertGreater(chunks_b, 0)
+        self.assertEqual(vector_store.count_chunks(), chunks_a + chunks_b)
+
+        with TestClient(app) as client:
+            deleted = client.delete("/api/library/synthetic_patient_a.pdf")
+            missing = client.delete("/api/library/synthetic_patient_a.pdf")
+            library = client.get("/api/library")
+
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertEqual(
+            deleted.json(),
+            {
+                "message": "File deleted successfully: synthetic_patient_a.pdf",
+                "filename": "synthetic_patient_a.pdf",
+                "removed_chunks": chunks_a,
+            },
+        )
+        self.assertFalse((self.upload_dir / "synthetic_patient_a.pdf").exists())
+        self.assertTrue((self.upload_dir / "synthetic_patient_b.pdf").is_file())
+        self.assertFalse(vector_store.has_file("synthetic_patient_a.pdf"))
+        self.assertTrue(vector_store.has_file("synthetic_patient_b.pdf"))
+        self.assertEqual(vector_store.count_chunks(), chunks_b)
+        self.assertEqual(
+            [document["filename"] for document in library.json()["documents"]],
+            ["synthetic_patient_b.pdf"],
+        )
+
+        self.assertEqual(missing.status_code, 400)
+        self.assertEqual(
+            missing.json()["detail"],
+            "Attached file not found: synthetic_patient_a.pdf.",
+        )
+
+        with self.assertRaises(HTTPException) as invalid_context:
+            library_service.delete_library_document("../synthetic_patient_b.pdf")
+        self.assertEqual(invalid_context.exception.status_code, 400)
+        self.assertEqual(invalid_context.exception.detail, "Invalid attachment filename.")
+        self.assertTrue((self.upload_dir / "synthetic_patient_b.pdf").is_file())
+        self.assertEqual(vector_store.count_chunks(), chunks_b)
 
 
 if __name__ == "__main__":

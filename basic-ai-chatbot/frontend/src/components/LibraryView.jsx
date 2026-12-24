@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 
 import {
-  getSourcePreviewUrl,
+  deleteLibraryDocument,
   listLibraryDocuments,
 } from '../services/chatService.js';
 import LibraryDocumentModal from './LibraryDocumentModal.jsx';
+
+const COLLAPSED_DOCUMENT_LIMIT = 2;
 
 function formatFileSize(bytes) {
   if (bytes < 1024) {
@@ -20,13 +22,6 @@ function isPreviewable(doc) {
   return doc.kind === 'image' || (doc.kind === 'pdf' && Boolean(doc.pageCount));
 }
 
-function getDocumentThumbnailUrl(doc) {
-  if (doc.kind === 'pdf') {
-    return getSourcePreviewUrl({ filename: doc.filename, kind: 'pdf', page: 1 });
-  }
-  return getSourcePreviewUrl({ filename: doc.filename, kind: 'image', page: null });
-}
-
 function getDocumentMeta(doc) {
   const typeLabel =
     doc.kind === 'pdf'
@@ -39,12 +34,26 @@ function getDocumentMeta(doc) {
   return `${typeLabel} · ${formatFileSize(doc.sizeBytes)}`;
 }
 
+function getDocumentIcon(doc) {
+  if (doc.kind === 'pdf') {
+    return '📄';
+  }
+  if (doc.kind === 'image') {
+    return '🖼️';
+  }
+  return '📎';
+}
+
 function LibraryView() {
   const [documents, setDocuments] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const [refreshToken, setRefreshToken] = useState(0);
+  const [showAllDocuments, setShowAllDocuments] = useState(false);
   const [activeDocument, setActiveDocument] = useState(null);
+  const [confirmingFilename, setConfirmingFilename] = useState(null);
+  const [deletingFilename, setDeletingFilename] = useState(null);
+  const [deleteError, setDeleteError] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -52,10 +61,13 @@ function LibraryView() {
     const loadDocuments = async () => {
       setIsLoading(true);
       setError(null);
+      setDeleteError(null);
+      setConfirmingFilename(null);
       try {
         const loadedDocuments = await listLibraryDocuments();
         if (!cancelled) {
           setDocuments(loadedDocuments);
+          setShowAllDocuments(false);
         }
       } catch (loadError) {
         if (!cancelled) {
@@ -79,12 +91,51 @@ function LibraryView() {
     };
   }, [refreshToken]);
 
+  const hiddenDocumentCount = Math.max(
+    documents.length - COLLAPSED_DOCUMENT_LIMIT,
+    0,
+  );
+  const visibleDocuments = showAllDocuments
+    ? documents
+    : documents.slice(0, COLLAPSED_DOCUMENT_LIMIT);
+
+  const handleDeleteDocument = async (doc) => {
+    if (deletingFilename) {
+      return;
+    }
+
+    setDeletingFilename(doc.filename);
+    setDeleteError(null);
+    try {
+      await deleteLibraryDocument(doc.filename);
+      setDocuments((previousDocuments) =>
+        previousDocuments.filter((item) => item.filename !== doc.filename),
+      );
+      setConfirmingFilename(null);
+      if (activeDocument?.filename === doc.filename) {
+        setActiveDocument(null);
+      }
+    } catch (deleteFailure) {
+      setDeleteError(
+        deleteFailure instanceof Error
+          ? deleteFailure.message
+          : 'Could not delete the document. Please try again.',
+      );
+      setConfirmingFilename(null);
+    } finally {
+      setDeletingFilename(null);
+    }
+  };
+
   return (
     <main className="library-view" aria-label="Document library">
       <div className="library-header">
         <div>
           <h2>Library</h2>
-          <p>All uploaded documents. Click a preview to view the full document.</p>
+          <p>
+            All uploaded documents. Click a document to open it, or delete it
+            from the library and RAG index.
+          </p>
         </div>
         <div className="library-header-actions">
           <span className="library-count">
@@ -125,47 +176,117 @@ function LibraryView() {
           <p>Upload a PDF or image in the Chat tab and it will appear here.</p>
         </div>
       ) : (
-        <div className="library-grid">
-          {documents.map((doc) => {
-            const canPreview = isPreviewable(doc);
-
-            return (
+        <div className="library-list-section">
+          {deleteError && (
+            <div className="library-error library-error--inline" role="alert">
+              <p>{deleteError}</p>
               <button
-                key={doc.filename}
                 type="button"
-                className="library-card"
-                onClick={() => setActiveDocument(doc)}
-                disabled={!canPreview}
-                aria-label={
-                  canPreview
-                    ? `View full document: ${doc.filename}`
-                    : `${doc.filename} preview unavailable`
-                }
-                title={canPreview ? 'Click to view full document' : 'Preview unavailable'}
+                className="button button--secondary"
+                onClick={() => setDeleteError(null)}
               >
-                <span className="library-card-thumb">
-                  {canPreview ? (
-                    <img
-                      src={getDocumentThumbnailUrl(doc)}
-                      alt=""
-                      loading="lazy"
-                      draggable="false"
-                    />
-                  ) : (
-                    <span className="library-card-file-icon" aria-hidden="true">
-                      📄
-                    </span>
-                  )}
-                </span>
-                <span className="library-card-info">
-                  <span className="library-card-name">{doc.filename}</span>
-                  <span className="library-card-meta">
-                    {canPreview ? getDocumentMeta(doc) : 'No preview available'}
-                  </span>
-                </span>
+                Dismiss
               </button>
-            );
-          })}
+            </div>
+          )}
+
+          <ul
+            id="library-document-list"
+            className="library-list"
+            aria-label="Uploaded documents"
+          >
+            {visibleDocuments.map((doc) => {
+              const canPreview = isPreviewable(doc);
+              const isConfirming = confirmingFilename === doc.filename;
+              const isDeleting = deletingFilename === doc.filename;
+
+              return (
+                <li className="library-list-item" key={doc.filename}>
+                  <button
+                    type="button"
+                    className="library-list-button"
+                    onClick={() => setActiveDocument(doc)}
+                    disabled={!canPreview || isDeleting}
+                    aria-label={
+                      canPreview
+                        ? `Open document: ${doc.filename}`
+                        : `${doc.filename} cannot be opened`
+                    }
+                    title={canPreview ? 'Open document' : 'Document preview unavailable'}
+                  >
+                    <span className="library-list-icon" aria-hidden="true">
+                      {getDocumentIcon(doc)}
+                    </span>
+                    <span className="library-list-info">
+                      <span className="library-list-name">{doc.filename}</span>
+                      <span className="library-list-meta">
+                        {canPreview ? getDocumentMeta(doc) : 'No preview available'}
+                      </span>
+                    </span>
+                    {canPreview && (
+                      <span className="library-list-chevron" aria-hidden="true">
+                        ›
+                      </span>
+                    )}
+                  </button>
+
+                  <div className="library-delete-actions">
+                    {isConfirming ? (
+                      <>
+                        <button
+                          type="button"
+                          className="button button--danger library-list-delete"
+                          onClick={() => handleDeleteDocument(doc)}
+                          disabled={deletingFilename !== null}
+                          aria-label={`Confirm delete document: ${doc.filename}`}
+                        >
+                          {isDeleting ? 'Deleting...' : 'Confirm delete'}
+                        </button>
+                        <button
+                          type="button"
+                          className="button button--secondary library-list-delete"
+                          onClick={() => setConfirmingFilename(null)}
+                          disabled={deletingFilename !== null}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="button button--danger library-list-delete"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setConfirmingFilename(doc.filename);
+                        }}
+                        disabled={deletingFilename !== null}
+                        aria-label={`Delete document: ${doc.filename}`}
+                        title={`Delete ${doc.filename}`}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+
+          {hiddenDocumentCount > 0 && (
+            <button
+              type="button"
+              className="button button--secondary library-toggle"
+              onClick={() => setShowAllDocuments((shown) => !shown)}
+              aria-expanded={showAllDocuments}
+              aria-controls="library-document-list"
+            >
+              {showAllDocuments
+                ? 'Show fewer documents'
+                : `Show ${hiddenDocumentCount} more ${
+                    hiddenDocumentCount === 1 ? 'document' : 'documents'
+                  }`}
+            </button>
+          )}
         </div>
       )}
 

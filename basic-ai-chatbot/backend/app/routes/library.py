@@ -2,8 +2,15 @@ import asyncio
 
 from fastapi import APIRouter
 
-from app.schemas.library import LibraryDocument, LibraryResponse
-from app.services.library_service import list_library_documents
+from app.schemas.library import (
+    DeleteLibraryDocumentResponse,
+    LibraryDocument,
+    LibraryResponse,
+)
+from app.services.library_service import (
+    delete_library_document,
+    list_library_documents,
+)
 
 router = APIRouter(tags=["library"])
 
@@ -14,3 +21,11 @@ async def get_library() -> LibraryResponse:
     return LibraryResponse(
         documents=[LibraryDocument(**document) for document in documents]
     )
+
+
+@router.delete("/library/{filename}", response_model=DeleteLibraryDocumentResponse)
+async def delete_library_document_endpoint(
+    filename: str,
+) -> DeleteLibraryDocumentResponse:
+    result = await asyncio.to_thread(delete_library_document, filename)
+    return DeleteLibraryDocumentResponse(**result)

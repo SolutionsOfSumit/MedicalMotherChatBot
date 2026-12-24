@@ -10,3 +10,9 @@ class LibraryDocument(BaseModel):
 
 class LibraryResponse(BaseModel):
     documents: list[LibraryDocument] = Field(default_factory=list)
+
+
+class DeleteLibraryDocumentResponse(BaseModel):
+    message: str
+    filename: str
+    removed_chunks: int = 0

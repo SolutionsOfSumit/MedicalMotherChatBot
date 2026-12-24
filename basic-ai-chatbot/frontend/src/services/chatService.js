@@ -103,6 +103,44 @@ export async function listLibraryDocuments() {
   return documents;
 }
 
+export async function deleteLibraryDocument(filename) {
+  let response;
+
+  try {
+    response = await fetch(
+      `${API_BASE_URL}/api/library/${encodeURIComponent(filename)}`,
+      { method: 'DELETE' },
+    );
+  } catch {
+    throw new Error('Cannot reach the server. Make sure the backend is running and try again.');
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const errorMessage =
+      typeof data?.detail === 'string'
+        ? data.detail
+        : 'Something went wrong while deleting the document. Please try again.';
+    throw new Error(errorMessage);
+  }
+
+  if (!data || typeof data.message !== 'string' || !data.message.trim()) {
+    throw new Error('The server returned an unexpected response.');
+  }
+
+  const savedFilename =
+    typeof data.filename === 'string' && data.filename.trim()
+      ? data.filename.trim()
+      : filename;
+  return { message: data.message, filename: savedFilename };
+}
+
 export async function clearRag() {
   let response;
 
@@ -205,9 +243,7 @@ export async function sendMessage(message, files = []) {
     }
   }
 
-  const showInlineSource = data.show_inline_source === true;
-
-  return { reply: data.reply, sources, sourcePreviews, showInlineSource };
+  return { reply: data.reply, sources, sourcePreviews };
 }
 
 export function getSourcePreviewUrl(preview) {

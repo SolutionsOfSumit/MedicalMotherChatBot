@@ -27,7 +27,6 @@ function createMessage(
   isError = false,
   sources = null,
   sourcePreviews = null,
-  showInlineSource = false,
 ) {
   nextMessageId += 1;
   return {
@@ -37,7 +36,6 @@ function createMessage(
     isError,
     sources,
     sourcePreviews,
-    showInlineSource,
   };
 }
 
@@ -110,7 +108,7 @@ function App() {
       setIsLoading(true);
 
       try {
-        const { reply, sources, sourcePreviews, showInlineSource } = await sendMessage(
+        const { reply, sources, sourcePreviews } = await sendMessage(
           promptText,
           uploadedFilenames,
         );
@@ -122,7 +120,6 @@ function App() {
             false,
             sources,
             sourcePreviews,
-            showInlineSource,
           ),
         ]);
       } catch (error) {

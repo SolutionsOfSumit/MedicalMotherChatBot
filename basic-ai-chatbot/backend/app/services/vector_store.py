@@ -57,6 +57,25 @@ def clear_all_chunks() -> int:
         return count
 
 
+def delete_file_chunks(filename: str) -> int:
+    with _lock:
+        if _client is None and not CHROMA_DIR.exists():
+            return 0
+        client = _get_client()
+        collection = client.get_or_create_collection(
+            name=COLLECTION_NAME,
+            metadata={"hnsw:space": "cosine"},
+        )
+        matching = collection.get(
+            where={"filename": filename},
+            include=["metadatas"],
+        )
+        count = len(matching.get("ids") or [])
+        if count:
+            collection.delete(where={"filename": filename})
+        return count
+
+
 def has_file(filename: str) -> bool:
     result = _get_collection().get(
         where={"filename": filename},

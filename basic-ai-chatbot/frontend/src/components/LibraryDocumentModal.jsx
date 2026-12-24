@@ -14,20 +14,36 @@ function formatFileSize(bytes) {
 }
 
 function formatDocumentMeta(file) {
-  const typeLabel =
-    file.kind === 'pdf'
-      ? file.pageCount
-        ? `PDF · ${file.pageCount} ${file.pageCount === 1 ? 'page' : 'pages'}`
-        : 'PDF · unreadable'
-      : file.kind === 'image'
-        ? 'Image'
-        : 'File';
-  return `${typeLabel} · ${formatFileSize(file.sizeBytes)}`;
+  const parts = [];
+  if (file.kind === 'pdf') {
+    if (file.pageCount) {
+      parts.push(`PDF · ${file.pageCount} ${file.pageCount === 1 ? 'page' : 'pages'}`);
+    } else if ('pageCount' in file) {
+      parts.push('PDF · unreadable');
+    } else {
+      parts.push('PDF');
+    }
+    if (Number.isInteger(file.page) && file.page > 0) {
+      parts.push(`Page ${file.page}`);
+    }
+  } else if (file.kind === 'image') {
+    parts.push('Image');
+  } else {
+    parts.push('File');
+  }
+  if (typeof file.sizeBytes === 'number' && Number.isFinite(file.sizeBytes)) {
+    parts.push(formatFileSize(file.sizeBytes));
+  }
+  return parts.join(' · ');
 }
 
 function getOpenUrl(file) {
   if (file.kind === 'pdf') {
-    return getSourceFileUrl({ filename: file.filename, kind: 'pdf', page: 1 });
+    return getSourceFileUrl({
+      filename: file.filename,
+      kind: 'pdf',
+      page: Number.isInteger(file.page) && file.page > 0 ? file.page : 1,
+    });
   }
   return getSourcePreviewUrl({
     filename: file.filename,
@@ -107,11 +123,7 @@ function LibraryDocumentModal({ file, onClose }) {
           {file.kind === 'pdf' ? (
             <iframe
               className="library-document-pdf"
-              src={getSourceFileUrl({
-                filename: file.filename,
-                kind: 'pdf',
-                page: 1,
-              })}
+              src={getOpenUrl(file)}
               title={`Full document: ${file.filename}`}
             />
           ) : (

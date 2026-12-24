@@ -1,8 +1,14 @@
+import logging
+from pathlib import Path
+
 from fastapi import HTTPException
 
 from app.config import UPLOAD_DIR
 from app.services.image_service import is_image_filename
 from app.services.pdf_service import get_pdf_page_count
+from app.services.vector_store import delete_file_chunks
+
+logger = logging.getLogger(__name__)
 
 
 def list_library_documents() -> list[dict]:
@@ -47,3 +53,36 @@ def list_library_documents() -> list[dict]:
             }
         )
     return documents
+
+
+def delete_library_document(filename: str) -> dict:
+    if not filename or Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="Invalid attachment filename.")
+
+    path = UPLOAD_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=400, detail=f"Attached file not found: {filename}.")
+
+    try:
+        removed_chunks = delete_file_chunks(filename)
+    except Exception as exc:
+        logger.exception("Could not remove indexed chunks for %s", filename)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not remove the document from RAG. Please try again.",
+        ) from exc
+
+    try:
+        path.unlink()
+    except OSError as exc:
+        logger.exception("Could not delete uploaded file %s", filename)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not delete the uploaded file. Please try again.",
+        ) from exc
+
+    return {
+        "message": f"File deleted successfully: {filename}",
+        "filename": filename,
+        "removed_chunks": removed_chunks,
+    }
