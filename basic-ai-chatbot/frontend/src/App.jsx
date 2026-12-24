@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import ChatInput from './components/ChatInput.jsx';
 import ChatWindow from './components/ChatWindow.jsx';
 import ClearRagDialog from './components/ClearRagDialog.jsx';
+import LibraryView from './components/LibraryView.jsx';
 import { clearRag, sendMessage, uploadFile } from './services/chatService.js';
 
 import './App.css';
@@ -47,6 +48,7 @@ function App() {
   const [isClearingRag, setIsClearingRag] = useState(false);
   const [isClearRagDialogOpen, setIsClearRagDialogOpen] = useState(false);
   const [inputKey, setInputKey] = useState(0);
+  const [activeTab, setActiveTab] = useState('chat');
   const [theme, setTheme] = useState(getInitialTheme);
 
   useEffect(() => {
@@ -137,6 +139,7 @@ function App() {
   const handleNewChat = () => {
     setMessages([]);
     setInputKey((previousKey) => previousKey + 1);
+    setActiveTab('chat');
   };
 
   const handleClearConversation = () => {
@@ -166,6 +169,7 @@ function App() {
       const message = await clearRag();
       setMessages([createMessage('assistant', message)]);
       setInputKey((previousKey) => previousKey + 1);
+      setActiveTab('chat');
       setIsClearRagDialogOpen(false);
     } catch (error) {
       appendErrorMessage(
@@ -230,16 +234,59 @@ function App() {
           </div>
         </header>
 
-        <ChatWindow messages={messages} isLoading={isLoading} />
+        <nav className="view-tabs" role="tablist" aria-label="Views">
+          <button
+            type="button"
+            role="tab"
+            id="chat-tab"
+            aria-selected={activeTab === 'chat'}
+            aria-controls="chat-panel"
+            className={`view-tab${activeTab === 'chat' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('chat')}
+          >
+            Chat
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="library-tab"
+            aria-selected={activeTab === 'library'}
+            aria-controls="library-panel"
+            className={`view-tab${activeTab === 'library' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('library')}
+          >
+            Library
+          </button>
+        </nav>
 
-        <footer className="chat-footer">
-          <ChatInput
-            key={inputKey}
-            onSend={handleSendMessage}
-            isLoading={isLoading}
-            isUploading={isUploading}
-          />
-        </footer>
+        {activeTab === 'chat' ? (
+          <div
+            className="chat-panel"
+            id="chat-panel"
+            role="tabpanel"
+            aria-labelledby="chat-tab"
+          >
+            <ChatWindow messages={messages} isLoading={isLoading} />
+
+            <footer className="chat-footer">
+              <ChatInput
+                key={inputKey}
+                onSend={handleSendMessage}
+                isLoading={isLoading}
+                isUploading={isUploading}
+              />
+            </footer>
+          </div>
+        ) : (
+          <div
+            className="library-panel"
+            id="library-panel"
+            role="tabpanel"
+            aria-labelledby="library-tab"
+          >
+            <LibraryView />
+          </div>
+        )}
       </div>
 
       {isClearRagDialogOpen && (

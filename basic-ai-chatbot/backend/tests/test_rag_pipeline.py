@@ -21,6 +21,7 @@ from app.routes import uploads as uploads_route
 from app.services import (
     ai_service,
     image_service,
+    library_service,
     pdf_service,
     rag_service,
     vector_store,
@@ -59,6 +60,7 @@ class RagPipelineTestCase(unittest.TestCase):
             patch.object(image_service, "UPLOAD_DIR", self.upload_dir),
             patch.object(previews_route, "UPLOAD_DIR", self.upload_dir),
             patch.object(uploads_route, "UPLOAD_DIR", self.upload_dir),
+            patch.object(library_service, "UPLOAD_DIR", self.upload_dir),
             patch.object(vector_store, "CHROMA_DIR", self.chroma_dir),
             patch.object(rag_service, "embed_texts", new=hash_embed_texts),
         ]
@@ -951,6 +953,73 @@ class RagPipelineTestCase(unittest.TestCase):
         self.assertEqual(vector_store.count_chunks(), 1)
         context = rag_service.retrieve_context("What is the unique marker?")
         self.assertIn("NEW-RAG-FACT-99", context)
+
+    def test_library_lists_uploaded_documents(self) -> None:
+        from PIL import Image
+
+        self.write_pdf(
+            self.upload_dir / "synthetic_multipage.pdf",
+            [
+                "SYNTHETIC PAGE ONE - NOT A REAL PATIENT.",
+                "SYNTHETIC PAGE TWO - NOT A REAL PATIENT.",
+            ],
+        )
+        Image.new("RGB", (32, 24), (10, 20, 30)).save(
+            self.upload_dir / "synthetic_photo.png"
+        )
+        (self.upload_dir / "synthetic_notes.txt").write_text(
+            "Synthetic notes.", encoding="utf-8"
+        )
+        (self.upload_dir / "synthetic_broken.pdf").write_bytes(b"not a pdf")
+
+        with TestClient(app) as client:
+            response = client.get("/api/library")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        documents = response.json()["documents"]
+        self.assertEqual(
+            [document["filename"] for document in documents],
+            [
+                "synthetic_broken.pdf",
+                "synthetic_multipage.pdf",
+                "synthetic_notes.txt",
+                "synthetic_photo.png",
+            ],
+        )
+        by_name = {document["filename"]: document for document in documents}
+        self.assertEqual(
+            by_name["synthetic_multipage.pdf"],
+            {
+                "filename": "synthetic_multipage.pdf",
+                "kind": "pdf",
+                "page_count": 2,
+                "size_bytes": (self.upload_dir / "synthetic_multipage.pdf")
+                .stat()
+                .st_size,
+            },
+        )
+        self.assertEqual(
+            by_name["synthetic_photo.png"],
+            {
+                "filename": "synthetic_photo.png",
+                "kind": "image",
+                "page_count": None,
+                "size_bytes": (self.upload_dir / "synthetic_photo.png")
+                .stat()
+                .st_size,
+            },
+        )
+        self.assertEqual(by_name["synthetic_notes.txt"]["kind"], "file")
+        self.assertIsNone(by_name["synthetic_notes.txt"]["page_count"])
+        self.assertEqual(by_name["synthetic_broken.pdf"]["kind"], "pdf")
+        self.assertEqual(by_name["synthetic_broken.pdf"]["page_count"], 0)
+
+        with TestClient(app) as client:
+            cleared = client.delete("/api/rag")
+            empty_library = client.get("/api/library")
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertEqual(empty_library.status_code, 200, empty_library.text)
+        self.assertEqual(empty_library.json(), {"documents": []})
 
 
 if __name__ == "__main__":

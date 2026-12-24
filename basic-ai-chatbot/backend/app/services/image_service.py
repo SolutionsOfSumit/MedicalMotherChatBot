@@ -103,6 +103,10 @@ def _normalize_with_pillow(path: Path, original_mime: str | None) -> tuple[bytes
         return None
 
 
+def is_image_filename(filename: str) -> bool:
+    return Path(filename).suffix.lower() in KNOWN_IMAGE_MIME_TYPES
+
+
 def get_image_preview(filename: str) -> tuple[bytes, str]:
     if not filename or Path(filename).name != filename:
         raise HTTPException(status_code=400, detail="Invalid attachment filename.")

@@ -153,6 +153,26 @@ def extract_pdf_pages(filename: str) -> list[tuple[int, str]]:
     return pages
 
 
+def get_pdf_page_count(filename: str) -> int:
+    if not filename or Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="Invalid attachment filename.")
+
+    path = UPLOAD_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=400, detail=f"Attached file not found: {filename}.")
+    if path.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail=f"Not a PDF file: {filename}.")
+
+    try:
+        with pymupdf.open(str(path)) as document:
+            return len(document)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not read the PDF file: {filename}.",
+        ) from exc
+
+
 def render_pdf_page(filename: str, page_number: int, dpi: int = PREVIEW_DPI) -> bytes:
     if not filename or Path(filename).name != filename:
         raise HTTPException(status_code=400, detail="Invalid attachment filename.")

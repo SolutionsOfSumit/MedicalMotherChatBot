@@ -43,6 +43,66 @@ export async function uploadFile(file) {
   return { message: data.message, filename: data.filename };
 }
 
+export async function listLibraryDocuments() {
+  let response;
+
+  try {
+    response = await fetch(`${API_BASE_URL}/api/library`);
+  } catch {
+    throw new Error('Cannot reach the server. Make sure the backend is running and try again.');
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const errorMessage =
+      typeof data?.detail === 'string'
+        ? data.detail
+        : 'Something went wrong while loading the document library. Please try again.';
+    throw new Error(errorMessage);
+  }
+
+  if (!data || !Array.isArray(data.documents)) {
+    throw new Error('The server returned an unexpected response.');
+  }
+
+  const documents = [];
+  const seen = new Set();
+  for (const rawDocument of data.documents) {
+    if (!rawDocument || typeof rawDocument !== 'object') {
+      continue;
+    }
+    const filename =
+      typeof rawDocument.filename === 'string' ? rawDocument.filename.trim() : '';
+    if (!filename || seen.has(filename)) {
+      continue;
+    }
+    seen.add(filename);
+    const kind =
+      rawDocument.kind === 'pdf' || rawDocument.kind === 'image' ? rawDocument.kind : 'file';
+    const pageCount =
+      kind === 'pdf' &&
+      Number.isInteger(rawDocument.page_count) &&
+      rawDocument.page_count > 0
+        ? rawDocument.page_count
+        : null;
+    const sizeBytes =
+      typeof rawDocument.size_bytes === 'number' &&
+      Number.isFinite(rawDocument.size_bytes) &&
+      rawDocument.size_bytes >= 0
+        ? Math.floor(rawDocument.size_bytes)
+        : 0;
+    documents.push({ filename, kind, pageCount, sizeBytes });
+  }
+
+  return documents;
+}
+
 export async function clearRag() {
   let response;
 
