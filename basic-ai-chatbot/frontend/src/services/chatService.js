@@ -43,6 +43,39 @@ export async function uploadFile(file) {
   return { message: data.message, filename: data.filename };
 }
 
+export async function clearRag() {
+  let response;
+
+  try {
+    response = await fetch(`${API_BASE_URL}/api/rag`, {
+      method: 'DELETE',
+    });
+  } catch {
+    throw new Error('Cannot reach the server. Make sure the backend is running and try again.');
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const errorMessage =
+      typeof data?.detail === 'string'
+        ? data.detail
+        : 'Something went wrong while removing RAG information. Please try again.';
+    throw new Error(errorMessage);
+  }
+
+  if (!data || typeof data.message !== 'string' || !data.message.trim()) {
+    throw new Error('The server returned an unexpected response.');
+  }
+
+  return data.message;
+}
+
 export async function sendMessage(message, files = []) {
   let response;
 

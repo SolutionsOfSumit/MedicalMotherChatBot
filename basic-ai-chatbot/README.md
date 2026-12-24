@@ -21,6 +21,7 @@ basic-ai-chatbot/
 │   │   │   ├── __init__.py
 │   │   │   ├── chat.py        # POST /api/chat
 │   │   │   ├── previews.py    # GET /api/source-preview + GET /api/source-file
+│   │   │   ├── rag.py         # DELETE /api/rag (clear all RAG data)
 │   │   │   └── uploads.py     # POST /api/upload
 │   │   ├── services/
 │   │   │   ├── __init__.py
@@ -36,6 +37,7 @@ basic-ai-chatbot/
 │   │   └── schemas/
 │   │       ├── __init__.py
 │   │       ├── chat.py        # Pydantic request/response models
+│   │       ├── rag.py         # clear-RAG response model
 │   │       └── upload.py      # upload response model
 │   ├── chroma_db/             # ChromaDB vector store (auto-created, gitignored)
 │   ├── uploads/               # uploaded files (auto-created, gitignored)
@@ -55,6 +57,7 @@ basic-ai-chatbot/
 │   │   │   ├── Message.jsx
 │   │   │   ├── InlineSourcePreview.jsx
 │   │   │   ├── SourcePreviewModal.jsx
+│   │   │   ├── ClearRagDialog.jsx
 │   │   │   └── ChatInput.jsx
 │   │   ├── services/
 │   │   │   └── chatService.js
@@ -92,6 +95,7 @@ basic-ai-chatbot/
   - Other file types are ignored for answering. The configured chat model must support image input (the current `gemini-3.5-flash-lite` does).
 - **`GET /api/source-preview?filename=<saved-name>&page=<n>`** — returns an image preview for a saved upload: PDFs are rendered to PNG for the requested 1-based page (default page 1) with PyMuPDF at 144 DPI; images are normalized to browser-safe PNG/JPEG with Pillow (EXIF orientation applied). Returns `400 { "detail": "..." }` for invalid/missing filenames, missing pages, or unreadable/corrupt files. Responses carry `Cache-Control: private, max-age=300`.
 - **`GET /api/source-file?filename=<saved-name>`** — returns the original PDF with `Content-Type: application/pdf` and `Content-Disposition: inline` so the frontend can embed it in an interactive PDF viewer inside the chat; supports the same safe-filename checks and returns `400` for missing/non-PDF/unsafe filenames.
+- **`DELETE /api/rag`** — removes all RAG information from the system: deletes every chunk from the ChromaDB collection (recreating it empty) and deletes all saved files from `backend/uploads/`. Returns `{ "message": "All information was removed from RAG.", "cleared_chunks": <n>, "removed_files": <n> }`; it is idempotent and returns zeros when already empty. New uploads are indexed normally afterward. The **Remove RAG data** header button opens a two-step confirmation dialog (Confirmation 1 of 2, then Confirmation 2 of 2) before calling this endpoint; confirming clears the current chat and shows the result message.
 - **`POST /api/upload`** — multipart form field `file` (files selected in the UI are staged above the input and sent one per request when you press Enter/Send).
   - Saves files to `basic-ai-chatbot/backend/uploads/` (created automatically, gitignored). Filenames are sanitized; duplicates get `_1`, `_2`, ... suffixes. Max size is 10 MB per file.
   - After saving, PDFs and images are indexed into ChromaDB (`backend/chroma_db/`, auto-created, gitignored): extracted text is chunked, embedded via the embeddings API, and stored with filename/chunk/page/source-type metadata. Indexing is best-effort at upload time; if it fails, the upload still succeeds and chat retries indexing when the file is attached. Non-PDF/non-image files are stored only.
@@ -215,7 +219,7 @@ Open `http://localhost:5173` in your browser. Vite is configured to always use p
 - When you submit with attachments, each file is uploaded and a success or error message appears in the conversation. Uploading a PDF or image also extracts, chunks, embeds, and stores its content in ChromaDB for retrieval (scanned PDFs take longer because each page is OCR'd; images are read with Gemini vision). If you also typed a message, it is sent to the AI after the uploads finish; the relevant chunks retrieved from ChromaDB (and any attached images directly) are used to answer your question.
 - After a PDF or image has been uploaded/indexed, you can ask follow-up questions about it without attaching it again; chat retrieves relevant chunks from all indexed uploaded documents.
 - Attaching images without typing a question automatically asks the AI to extract all information from the attached image(s). Attaching a PDF without typing a question only uploads/indexes the file (no chat reply). Other non-PDF, non-image attachments are stored but not read for answering.
-- A typing indicator appears while the AI response is loading. Each assistant answer shows a small `Source:`/`Sources:` line above its bubble naming the document/file used, or `Source: General response (no document source)` for general answers without document context. The source filename is clickable and preview thumbnails for each used PDF page or attached image appear under the answer. Click any thumbnail or source filename to open a maximized preview: PDFs show the rendered page at readable size and images show the picture; use the on-screen left/right arrows (or keyboard arrow keys) to move between sources and the thumbnail strip at the bottom to jump to a specific source. Press **Esc** or click outside the preview to close it. When you ask `show me the source` (or similar), the assistant embeds the source directly in the chat: PDFs open in an interactive PDF viewer (open/download and page controls) and images appear inline, with multiple sources navigable by arrows or bottom thumbnails.
+- A typing indicator appears while the AI response is loading. Each assistant answer shows a small `Source:`/`Sources:` line above its bubble naming the document/file used, or `Source: General response (no document source)` for general answers without document context. The source filename is clickable and preview thumbnails for each used PDF page or attached image appear under the answer. Click any thumbnail or source filename to open a maximized preview: PDFs show the rendered page at readable size and images show the picture; use the on-screen left/right arrows (or keyboard arrow keys) to move between sources and the thumbnail strip at the bottom to jump to a specific source. Press **Esc** or click outside the preview to close it. When you ask `show me the source` (or similar), the assistant embeds the source directly in the chat: PDFs open in an interactive PDF viewer (open/download and page controls) and images appear inline, with multiple sources navigable by arrows or bottom thumbnails. To wipe all RAG data, click **Remove RAG data** in the header: you must confirm twice (first **Continue**, then **Yes, remove everything**) before all uploaded files and indexed chunks are permanently deleted from the backend; the current chat is cleared and a confirmation message is shown.
 - **New Chat** clears the conversation and the input box and focuses the input.
 - **Clear conversation** empties the conversation.
 - The moon/sun button in the header switches between light and dark mode. It starts from your system color preference; the choice is not saved across page refreshes.

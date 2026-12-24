@@ -14,16 +14,20 @@ _client = None
 _lock = threading.Lock()
 
 
-def _get_collection():
+def _get_client():
     global _client
+    if _client is None:
+        CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+        _client = chromadb.PersistentClient(
+            path=str(CHROMA_DIR),
+            settings=Settings(anonymized_telemetry=False),
+        )
+    return _client
+
+
+def _get_collection():
     with _lock:
-        if _client is None:
-            CHROMA_DIR.mkdir(parents=True, exist_ok=True)
-            _client = chromadb.PersistentClient(
-                path=str(CHROMA_DIR),
-                settings=Settings(anonymized_telemetry=False),
-            )
-        return _client.get_or_create_collection(
+        return _get_client().get_or_create_collection(
             name=COLLECTION_NAME,
             metadata={"hnsw:space": "cosine"},
         )
@@ -31,6 +35,26 @@ def _get_collection():
 
 def count_chunks() -> int:
     return _get_collection().count()
+
+
+def clear_all_chunks() -> int:
+    global _client
+    with _lock:
+        if _client is None and not CHROMA_DIR.exists():
+            return 0
+        client = _get_client()
+        collection = client.get_or_create_collection(
+            name=COLLECTION_NAME,
+            metadata={"hnsw:space": "cosine"},
+        )
+        count = collection.count()
+        if count:
+            client.delete_collection(COLLECTION_NAME)
+            client.get_or_create_collection(
+                name=COLLECTION_NAME,
+                metadata={"hnsw:space": "cosine"},
+            )
+        return count
 
 
 def has_file(filename: str) -> bool:

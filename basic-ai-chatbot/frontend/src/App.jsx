@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 
 import ChatInput from './components/ChatInput.jsx';
 import ChatWindow from './components/ChatWindow.jsx';
-import { sendMessage, uploadFile } from './services/chatService.js';
+import ClearRagDialog from './components/ClearRagDialog.jsx';
+import { clearRag, sendMessage, uploadFile } from './services/chatService.js';
 
 import './App.css';
 
@@ -43,6 +44,8 @@ function App() {
   const [messages, setMessages] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [isClearingRag, setIsClearingRag] = useState(false);
+  const [isClearRagDialogOpen, setIsClearRagDialogOpen] = useState(false);
   const [inputKey, setInputKey] = useState(0);
   const [theme, setTheme] = useState(getInitialTheme);
 
@@ -140,6 +143,41 @@ function App() {
     setMessages([]);
   };
 
+  const handleOpenClearRag = () => {
+    if (isLoading || isUploading || isClearingRag) {
+      return;
+    }
+    setIsClearRagDialogOpen(true);
+  };
+
+  const handleCancelClearRag = () => {
+    if (!isClearingRag) {
+      setIsClearRagDialogOpen(false);
+    }
+  };
+
+  const handleConfirmClearRag = async () => {
+    if (isClearingRag) {
+      return;
+    }
+
+    setIsClearingRag(true);
+    try {
+      const message = await clearRag();
+      setMessages([createMessage('assistant', message)]);
+      setInputKey((previousKey) => previousKey + 1);
+      setIsClearRagDialogOpen(false);
+    } catch (error) {
+      appendErrorMessage(
+        error,
+        'Could not remove RAG information. Please try again.',
+      );
+      setIsClearRagDialogOpen(false);
+    } finally {
+      setIsClearingRag(false);
+    }
+  };
+
   return (
     <div className="app">
       <div className="chat-shell">
@@ -180,6 +218,15 @@ function App() {
             >
               Clear conversation
             </button>
+            <button
+              type="button"
+              className="button button--danger"
+              onClick={handleOpenClearRag}
+              disabled={isLoading || isUploading || isClearingRag}
+              title="Remove all uploaded files and indexed RAG information"
+            >
+              {isClearingRag ? 'Removing RAG...' : 'Remove RAG data'}
+            </button>
           </div>
         </header>
 
@@ -194,6 +241,14 @@ function App() {
           />
         </footer>
       </div>
+
+      {isClearRagDialogOpen && (
+        <ClearRagDialog
+          isClearing={isClearingRag}
+          onCancel={handleCancelClearRag}
+          onConfirm={handleConfirmClearRag}
+        />
+      )}
     </div>
   );
 }

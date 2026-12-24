@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import FRONTEND_ORIGIN
 from app.routes.chat import router as chat_router
 from app.routes.previews import router as previews_router
+from app.routes.rag import router as rag_router
 from app.routes.uploads import router as uploads_router
 
 app = FastAPI(title="Basic AI Chatbot API", version="1.0.0")
@@ -20,3 +21,4 @@ print("Allowed frontend:", FRONTEND_ORIGIN)
 app.include_router(chat_router, prefix="/api")
 app.include_router(uploads_router, prefix="/api")
 app.include_router(previews_router, prefix="/api")
+app.include_router(rag_router, prefix="/api")

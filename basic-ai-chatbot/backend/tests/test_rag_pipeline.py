@@ -895,6 +895,63 @@ class RagPipelineTestCase(unittest.TestCase):
         self.assertEqual(unsafe_preview.status_code, 400)
         self.assertEqual(unsafe_preview.json()["detail"], "Invalid attachment filename.")
 
+    def test_clear_rag_removes_chunks_and_uploads_and_allows_new_upload(self) -> None:
+        from PIL import Image
+
+        self.write_patient_pdfs()
+        chunk_count = rag_service.ingest_file("synthetic_patient_a.pdf")
+        self.assertGreater(chunk_count, 0)
+        Image.new("RGB", (32, 24), (90, 140, 200)).save(
+            self.upload_dir / "synthetic_extra.png"
+        )
+        upload_count = len(list(self.upload_dir.iterdir()))
+        self.assertEqual(upload_count, 3)
+
+        with TestClient(app) as client:
+            cleared = client.delete("/api/rag")
+            cleared_again = client.delete("/api/rag")
+
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertEqual(
+            cleared.json(),
+            {
+                "message": "All information was removed from RAG.",
+                "cleared_chunks": chunk_count,
+                "removed_files": upload_count,
+            },
+        )
+        self.assertEqual(vector_store.count_chunks(), 0)
+        self.assertFalse(vector_store.has_file("synthetic_patient_a.pdf"))
+        self.assertEqual(list(self.upload_dir.iterdir()), [])
+
+        self.assertEqual(cleared_again.status_code, 200, cleared_again.text)
+        self.assertEqual(cleared_again.json()["cleared_chunks"], 0)
+        self.assertEqual(cleared_again.json()["removed_files"], 0)
+
+        new_pdf = self.write_pdf(
+            self.temp_dir / "new_source.pdf",
+            [
+                "SYNTHETIC NEW RECORD - NOT A REAL PATIENT. "
+                "Unique marker: NEW-RAG-FACT-99."
+            ],
+        )
+        with TestClient(app) as client:
+            upload = client.post(
+                "/api/upload",
+                files={
+                    "file": (
+                        "new_after_clear.pdf",
+                        new_pdf.read_bytes(),
+                        "application/pdf",
+                    )
+                },
+            )
+        self.assertEqual(upload.status_code, 200, upload.text)
+        self.assertTrue(vector_store.has_file("new_after_clear.pdf"))
+        self.assertEqual(vector_store.count_chunks(), 1)
+        context = rag_service.retrieve_context("What is the unique marker?")
+        self.assertIn("NEW-RAG-FACT-99", context)
+
 
 if __name__ == "__main__":
     unittest.main()

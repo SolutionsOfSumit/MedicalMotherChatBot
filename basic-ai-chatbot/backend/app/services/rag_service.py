@@ -1,4 +1,5 @@
 import logging
+import shutil
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -10,6 +11,7 @@ from app.services.embedding_service import embed_texts
 from app.services.image_service import extract_attached_images
 from app.services.pdf_service import extract_pdf_pages
 from app.services.vector_store import (
+    clear_all_chunks,
     count_chunks,
     has_file,
     query_chunks,
@@ -99,6 +101,35 @@ def ingest_file(filename: str) -> int:
 def ensure_files_ingested(filenames: list[str]) -> None:
     for filename in filenames:
         ingest_file(filename)
+
+
+def clear_rag_information() -> tuple[int, int]:
+    try:
+        cleared_chunks = clear_all_chunks()
+    except Exception as exc:
+        logger.exception("Could not clear the vector store")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not remove information from RAG. Please try again.",
+        ) from exc
+
+    removed_files = 0
+    try:
+        if UPLOAD_DIR.exists():
+            for entry in list(UPLOAD_DIR.iterdir()):
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink(missing_ok=True)
+                removed_files += 1
+    except OSError as exc:
+        logger.exception("Could not remove uploaded files")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not remove all uploaded files from the system. Please try again.",
+        ) from exc
+
+    return cleared_chunks, removed_files
 
 
 def _source_preview(result: dict) -> dict | None:
