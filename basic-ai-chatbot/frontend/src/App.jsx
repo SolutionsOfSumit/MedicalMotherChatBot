@@ -66,6 +66,32 @@ function App() {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
 
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) {
+      return undefined;
+    }
+
+    const updateAppHeight = () => {
+      if (Math.abs(viewport.scale - 1) > 0.01) {
+        return;
+      }
+      document.documentElement.style.setProperty(
+        '--app-height',
+        `${Math.round(viewport.height)}px`,
+      );
+    };
+
+    updateAppHeight();
+    window.addEventListener('resize', updateAppHeight);
+    viewport.addEventListener('resize', updateAppHeight);
+    return () => {
+      window.removeEventListener('resize', updateAppHeight);
+      viewport.removeEventListener('resize', updateAppHeight);
+      document.documentElement.style.removeProperty('--app-height');
+    };
+  }, []);
+
   const handleToggleTheme = () => {
     setTheme((previousTheme) => (previousTheme === 'dark' ? 'light' : 'dark'));
   };
@@ -338,7 +364,7 @@ function App() {
             </div>
           </div>
 
-          <div className="chat-actions">
+          <div className="chat-header-controls">
             <button
               type="button"
               className="button button--secondary theme-toggle"
@@ -348,31 +374,33 @@ function App() {
             >
               <span aria-hidden="true">{theme === 'dark' ? '☀️' : '🌙'}</span>
             </button>
-            <button
-              type="button"
-              className="button button--primary"
-              onClick={handleNewChat}
-              disabled={isLoading || isUploading}
-            >
-              New Chat
-            </button>
-            <button
-              type="button"
-              className="button button--secondary"
-              onClick={handleClearConversation}
-              disabled={isLoading || isUploading || messages.length === 0}
-            >
-              Clear conversation
-            </button>
-            <button
-              type="button"
-              className="button button--danger"
-              onClick={handleOpenClearRag}
-              disabled={isLoading || isUploading || isClearingRag}
-              title="Remove all uploaded files and indexed RAG information"
-            >
-              {isClearingRag ? 'Removing RAG...' : 'Remove RAG data'}
-            </button>
+            <div className="chat-actions">
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={handleNewChat}
+                disabled={isLoading || isUploading}
+              >
+                New Chat
+              </button>
+              <button
+                type="button"
+                className="button button--secondary"
+                onClick={handleClearConversation}
+                disabled={isLoading || isUploading || messages.length === 0}
+              >
+                Clear conversation
+              </button>
+              <button
+                type="button"
+                className="button button--danger"
+                onClick={handleOpenClearRag}
+                disabled={isLoading || isUploading || isClearingRag}
+                title="Remove all uploaded files and indexed RAG information"
+              >
+                {isClearingRag ? 'Removing RAG...' : 'Remove RAG data'}
+              </button>
+            </div>
           </div>
         </header>
 

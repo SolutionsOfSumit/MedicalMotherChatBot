@@ -102,7 +102,15 @@ function ChatInput({ onSend, isLoading, isUploading }) {
         </div>
       )}
       <div className="chat-input-row">
-        <input ref={fileInputRef} type="file" multiple hidden onChange={handleFileChange} />
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="attachment-input"
+          multiple
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={handleFileChange}
+        />
         <button
           type="button"
           className="attach-button"
@@ -124,6 +132,7 @@ function ChatInput({ onSend, isLoading, isUploading }) {
           rows={1}
           maxLength={MAX_MESSAGE_LENGTH}
           aria-label="Message"
+          enterKeyHint="send"
           autoFocus
         />
         <button type="submit" className="send-button" disabled={!canSend}>
