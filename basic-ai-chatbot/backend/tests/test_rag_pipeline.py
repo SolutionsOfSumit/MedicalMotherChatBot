@@ -22,6 +22,7 @@ from app.routes import previews as previews_route
 from app.routes import uploads as uploads_route
 from app.services import (
     ai_service,
+    calendar_service,
     image_service,
     library_service,
     pdf_service,
@@ -1146,6 +1147,107 @@ class RagPipelineTestCase(unittest.TestCase):
         self.assertEqual(invalid_context.exception.detail, "Invalid attachment filename.")
         self.assertTrue((self.upload_dir / "synthetic_patient_b.pdf").is_file())
         self.assertEqual(vector_store.count_chunks(), chunks_b)
+
+    def test_calendar_extracts_document_dates_and_sorts_documents(self) -> None:
+        for text, expected in (
+            ("Discharge date: 2026-03-12", "2026-03-12"),
+            ("Report date: 12/25/2025", "2025-12-25"),
+            ("Dated 5th March, 2025", "2025-03-05"),
+            ("Date of admission: 12/03/2025", "2025-03-12"),
+            ("Date of birth: 01/02/1980", None),
+            ("01/01/1980 (DOB)", None),
+            ("No dates are mentioned here.", None),
+        ):
+            self.assertEqual(calendar_service.extract_document_date(text), expected)
+
+        self.write_pdf(
+            self.upload_dir / "synthetic_old_report.pdf",
+            [
+                "SYNTHETIC OLD REPORT - NOT A REAL PATIENT. "
+                "Report date: 2024-11-03. Diagnosis: Synthetic condition."
+            ],
+        )
+        self.write_pdf(
+            self.upload_dir / "synthetic_newer_discharge.pdf",
+            [
+                "SYNTHETIC DISCHARGE RECORD - NOT A REAL PATIENT. "
+                "DOB: 01/01/1980. Admission date: 10/03/2025. "
+                "Discharge date: 15/03/2025."
+            ],
+        )
+        self.write_pdf(
+            self.upload_dir / "synthetic_undated.pdf",
+            ["SYNTHETIC UNDATED RECORD - NOT A REAL PATIENT. No dates here."],
+        )
+        self.write_pdf(
+            self.upload_dir / "synthetic_dob_only.pdf",
+            [
+                "SYNTHETIC BIRTH RECORD - NOT A REAL PATIENT. "
+                "Date of birth: 01/02/1980."
+            ],
+        )
+        (self.upload_dir / "synthetic_notes.txt").write_text(
+            "Synthetic notes with a date: 2025-01-09.", encoding="utf-8"
+        )
+
+        for filename in (
+            "synthetic_old_report.pdf",
+            "synthetic_newer_discharge.pdf",
+            "synthetic_undated.pdf",
+            "synthetic_dob_only.pdf",
+        ):
+            self.assertGreaterEqual(rag_service.ingest_file(filename), 0)
+
+        with TestClient(app) as client:
+            response = client.get("/api/calendar")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        documents = response.json()["documents"]
+        self.assertEqual(
+            [document["filename"] for document in documents],
+            [
+                "synthetic_newer_discharge.pdf",
+                "synthetic_old_report.pdf",
+                "synthetic_dob_only.pdf",
+                "synthetic_notes.txt",
+                "synthetic_undated.pdf",
+            ],
+        )
+        by_name = {document["filename"]: document for document in documents}
+        self.assertEqual(
+            by_name["synthetic_newer_discharge.pdf"]["document_date"],
+            "2025-03-15",
+        )
+        self.assertEqual(
+            by_name["synthetic_old_report.pdf"]["document_date"], "2024-11-03"
+        )
+        self.assertIsNone(by_name["synthetic_dob_only.pdf"]["document_date"])
+        self.assertIsNone(by_name["synthetic_notes.txt"]["document_date"])
+        self.assertIsNone(by_name["synthetic_undated.pdf"]["document_date"])
+        for document in documents:
+            self.assertIn("kind", document)
+            self.assertIn("page_count", document)
+            self.assertIn("size_bytes", document)
+
+        with patch.object(
+            calendar_service,
+            "get_all_file_texts",
+            side_effect=RuntimeError("synthetic index failure"),
+        ):
+            with TestClient(app) as client:
+                failed = client.get("/api/calendar")
+        self.assertEqual(failed.status_code, 500)
+        self.assertEqual(
+            failed.json()["detail"],
+            "Could not read the document calendar. Please try again.",
+        )
+
+        with TestClient(app) as client:
+            cleared = client.delete("/api/rag")
+            empty = client.get("/api/calendar")
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertEqual(empty.status_code, 200, empty.text)
+        self.assertEqual(empty.json(), {"documents": []})
 
 
 if __name__ == "__main__":

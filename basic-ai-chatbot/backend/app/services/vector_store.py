@@ -85,6 +85,37 @@ def has_file(filename: str) -> bool:
     return bool(result.get("ids"))
 
 
+def get_all_file_texts() -> dict[str, str]:
+    """Join each indexed document's chunks in chunk order."""
+    if _client is None and not CHROMA_DIR.exists():
+        return {}
+    collection = _get_collection()
+    if collection.count() == 0:
+        return {}
+    result = collection.get(include=["documents", "metadatas"])
+    documents = result.get("documents") or []
+    metadatas = result.get("metadatas") or []
+    chunks_by_file: dict[str, list[tuple[int, str]]] = {}
+    for document, metadata in zip(documents, metadatas):
+        metadata = metadata or {}
+        filename = metadata.get("filename")
+        if not isinstance(filename, str) or not filename:
+            continue
+        try:
+            chunk_index = int(metadata.get("chunk_index", 0))
+        except (TypeError, ValueError):
+            chunk_index = 0
+        chunks_by_file.setdefault(filename, []).append(
+            (chunk_index, document or "")
+        )
+
+    texts: dict[str, str] = {}
+    for filename, chunks in chunks_by_file.items():
+        chunks.sort(key=lambda item: item[0])
+        texts[filename] = "\n".join(text for _, text in chunks if text)
+    return texts
+
+
 def replace_file_chunks(
     filename: str,
     source_type: str,

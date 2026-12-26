@@ -146,6 +146,45 @@ export function uploadFile(file, { allowDuplicate = false, onProgress, signal } 
   });
 }
 
+function parseDocumentEntry(rawDocument) {
+  if (!rawDocument || typeof rawDocument !== 'object') {
+    return null;
+  }
+  const filename =
+    typeof rawDocument.filename === 'string' ? rawDocument.filename.trim() : '';
+  if (!filename) {
+    return null;
+  }
+  const kind =
+    rawDocument.kind === 'pdf' || rawDocument.kind === 'image' ? rawDocument.kind : 'file';
+  const pageCount =
+    kind === 'pdf' &&
+    Number.isInteger(rawDocument.page_count) &&
+    rawDocument.page_count > 0
+      ? rawDocument.page_count
+      : null;
+  const sizeBytes =
+    typeof rawDocument.size_bytes === 'number' &&
+    Number.isFinite(rawDocument.size_bytes) &&
+    rawDocument.size_bytes >= 0
+      ? Math.floor(rawDocument.size_bytes)
+      : 0;
+  return { filename, kind, pageCount, sizeBytes };
+}
+
+function isValidIsoDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const [year, month, day] = value.split('-').map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
 export async function listLibraryDocuments() {
   let response;
 
@@ -177,30 +216,57 @@ export async function listLibraryDocuments() {
   const documents = [];
   const seen = new Set();
   for (const rawDocument of data.documents) {
-    if (!rawDocument || typeof rawDocument !== 'object') {
+    const parsedDocument = parseDocumentEntry(rawDocument);
+    if (!parsedDocument || seen.has(parsedDocument.filename)) {
       continue;
     }
-    const filename =
-      typeof rawDocument.filename === 'string' ? rawDocument.filename.trim() : '';
-    if (!filename || seen.has(filename)) {
+    seen.add(parsedDocument.filename);
+    documents.push(parsedDocument);
+  }
+
+  return documents;
+}
+
+export async function listCalendarDocuments() {
+  let response;
+
+  try {
+    response = await fetch(`${API_BASE_URL}/api/calendar`);
+  } catch {
+    throw new Error('Cannot reach the server. Make sure the backend is running and try again.');
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const errorMessage =
+      typeof data?.detail === 'string'
+        ? data.detail
+        : 'Something went wrong while loading the calendar. Please try again.';
+    throw new Error(errorMessage);
+  }
+
+  if (!data || !Array.isArray(data.documents)) {
+    throw new Error('The server returned an unexpected response.');
+  }
+
+  const documents = [];
+  const seen = new Set();
+  for (const rawDocument of data.documents) {
+    const parsedDocument = parseDocumentEntry(rawDocument);
+    if (!parsedDocument || seen.has(parsedDocument.filename)) {
       continue;
     }
-    seen.add(filename);
-    const kind =
-      rawDocument.kind === 'pdf' || rawDocument.kind === 'image' ? rawDocument.kind : 'file';
-    const pageCount =
-      kind === 'pdf' &&
-      Number.isInteger(rawDocument.page_count) &&
-      rawDocument.page_count > 0
-        ? rawDocument.page_count
-        : null;
-    const sizeBytes =
-      typeof rawDocument.size_bytes === 'number' &&
-      Number.isFinite(rawDocument.size_bytes) &&
-      rawDocument.size_bytes >= 0
-        ? Math.floor(rawDocument.size_bytes)
-        : 0;
-    documents.push({ filename, kind, pageCount, sizeBytes });
+    seen.add(parsedDocument.filename);
+    const documentDate = isValidIsoDate(rawDocument.document_date)
+      ? rawDocument.document_date
+      : null;
+    documents.push({ ...parsedDocument, documentDate });
   }
 
   return documents;

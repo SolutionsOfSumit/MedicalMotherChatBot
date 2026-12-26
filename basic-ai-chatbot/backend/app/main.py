@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import FRONTEND_ORIGIN
+from app.routes.calendar import router as calendar_router
 from app.routes.chat import router as chat_router
 from app.routes.library import router as library_router
 from app.routes.previews import router as previews_router
@@ -24,3 +25,4 @@ app.include_router(uploads_router, prefix="/api")
 app.include_router(previews_router, prefix="/api")
 app.include_router(rag_router, prefix="/api")
 app.include_router(library_router, prefix="/api")
+app.include_router(calendar_router, prefix="/api")

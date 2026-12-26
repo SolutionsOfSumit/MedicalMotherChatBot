@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+import CalendarView from './components/CalendarView.jsx';
 import ChatInput from './components/ChatInput.jsx';
 import ChatWindow from './components/ChatWindow.jsx';
 import ClearRagDialog from './components/ClearRagDialog.jsx';
@@ -398,6 +399,17 @@ function App() {
           >
             Library
           </button>
+          <button
+            type="button"
+            role="tab"
+            id="calendar-tab"
+            aria-selected={activeTab === 'calendar'}
+            aria-controls="calendar-panel"
+            className={`view-tab${activeTab === 'calendar' ? ' is-active' : ''}`}
+            onClick={() => setActiveTab('calendar')}
+          >
+            Calendar
+          </button>
         </nav>
 
         {activeTab === 'chat' ? (
@@ -418,7 +430,7 @@ function App() {
               />
             </footer>
           </div>
-        ) : (
+        ) : activeTab === 'library' ? (
           <div
             className="library-panel"
             id="library-panel"
@@ -426,6 +438,15 @@ function App() {
             aria-labelledby="library-tab"
           >
             <LibraryView />
+          </div>
+        ) : (
+          <div
+            className="calendar-panel"
+            id="calendar-panel"
+            role="tabpanel"
+            aria-labelledby="calendar-tab"
+          >
+            <CalendarView />
           </div>
         )}
       </div>
