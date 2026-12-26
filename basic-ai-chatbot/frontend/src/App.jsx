@@ -5,8 +5,10 @@ import ChatWindow from './components/ChatWindow.jsx';
 import ClearRagDialog from './components/ClearRagDialog.jsx';
 import DuplicateFileDialog from './components/DuplicateFileDialog.jsx';
 import LibraryView from './components/LibraryView.jsx';
+import UploadProgressDialog from './components/UploadProgressDialog.jsx';
 import {
   DuplicateFileError,
+  UploadCancelledError,
   clearRag,
   sendMessage,
   uploadFile,
@@ -49,10 +51,12 @@ function App() {
   const [messages, setMessages] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(null);
   const [isClearingRag, setIsClearingRag] = useState(false);
   const [isClearRagDialogOpen, setIsClearRagDialogOpen] = useState(false);
   const [duplicateFilePrompt, setDuplicateFilePrompt] = useState(null);
   const duplicateConfirmationRef = useRef(null);
+  const uploadAbortControllerRef = useRef(null);
   const [inputKey, setInputKey] = useState(0);
   const [activeTab, setActiveTab] = useState('chat');
   const [theme, setTheme] = useState(getInitialTheme);
@@ -92,58 +96,152 @@ function App() {
     }
   };
 
+  const handleCancelUpload = () => {
+    uploadAbortControllerRef.current?.abort();
+  };
+
   const handleSendMessage = async (text, files = []) => {
     if (isLoading || isUploading || (!text && files.length === 0)) {
       return;
     }
 
-    if (text) {
-      setMessages((previousMessages) => [...previousMessages, createMessage('user', text)]);
-    }
-
     const uploadedFilenames = [];
+    const uploadFeedback = [];
 
     if (files.length > 0) {
+      const controller = new AbortController();
+      uploadAbortControllerRef.current = controller;
       setIsUploading(true);
 
+      const fileSizes = files.map((file) => Math.max(Number(file.size) || 0, 1));
+      const totalBytes = fileSizes.reduce((sum, size) => sum + size, 0);
+      let completedBytes = 0;
+      let cancelled = false;
+
+      const updateProgress = (fileIndex, fraction, phase) => {
+        const clampedFraction = Math.min(Math.max(fraction, 0), 1);
+        const percent = Math.min(
+          Math.floor(
+            ((completedBytes + clampedFraction * fileSizes[fileIndex]) / totalBytes) * 100,
+          ),
+          99,
+        );
+        setUploadProgress({
+          percent,
+          fileIndex,
+          totalFiles: files.length,
+          filename: files[fileIndex]?.name || 'file',
+          phase,
+        });
+      };
+
+      setUploadProgress({
+        percent: 0,
+        fileIndex: 0,
+        totalFiles: files.length,
+        filename: files[0]?.name || 'file',
+        phase: 'uploading',
+      });
+
       try {
-        for (const file of files) {
+        for (let index = 0; index < files.length; index += 1) {
+          if (controller.signal.aborted) {
+            cancelled = true;
+            break;
+          }
+
+          const file = files[index];
+          updateProgress(index, 0, 'uploading');
+
+          const runUpload = (allowDuplicate) =>
+            uploadFile(file, {
+              allowDuplicate,
+              signal: controller.signal,
+              onProgress: (fraction) => {
+                updateProgress(
+                  index,
+                  fraction,
+                  fraction >= 1 ? 'processing' : 'uploading',
+                );
+              },
+            });
+
           try {
             let uploadResult;
             try {
-              uploadResult = await uploadFile(file);
+              uploadResult = await runUpload(false);
             } catch (error) {
+              if (error instanceof UploadCancelledError || controller.signal.aborted) {
+                cancelled = true;
+                break;
+              }
               if (!(error instanceof DuplicateFileError)) {
                 throw error;
               }
               const proceed = await requestDuplicateUploadDecision(error);
+              if (controller.signal.aborted) {
+                cancelled = true;
+                break;
+              }
               if (!proceed) {
-                setMessages((previousMessages) => [
-                  ...previousMessages,
-                  createMessage(
-                    'assistant',
-                    `Upload cancelled: ${error.filename} already exists in the database.`,
-                  ),
-                ]);
+                uploadFeedback.push({
+                  text: `Upload cancelled: ${error.filename} already exists in the database.`,
+                  isError: false,
+                });
+                completedBytes += fileSizes[index];
                 continue;
               }
-              uploadResult = await uploadFile(file, { allowDuplicate: true });
+              updateProgress(index, 0, 'uploading');
+              uploadResult = await runUpload(true);
             }
+            completedBytes += fileSizes[index];
             uploadedFilenames.push(uploadResult.filename);
-            setMessages((previousMessages) => [
-              ...previousMessages,
-              createMessage('assistant', uploadResult.message),
-            ]);
+            uploadFeedback.push({ text: uploadResult.message, isError: false });
           } catch (error) {
-            appendErrorMessage(
-              error,
-              'Something went wrong while uploading the file. Please try again.',
-            );
+            if (error instanceof UploadCancelledError || controller.signal.aborted) {
+              cancelled = true;
+              break;
+            }
+            uploadFeedback.push({
+              text:
+                error instanceof Error
+                  ? error.message
+                  : 'Something went wrong while uploading the file. Please try again.',
+              isError: true,
+            });
+            completedBytes += fileSizes[index];
           }
         }
       } finally {
+        uploadAbortControllerRef.current = null;
         setIsUploading(false);
+        setUploadProgress(null);
       }
+
+      if (cancelled) {
+        const cancellationText = text
+          ? 'Upload cancelled. Your message was not sent to the chatbot.'
+          : 'Upload cancelled.';
+        setMessages((previousMessages) => [
+          ...previousMessages,
+          ...uploadFeedback.map((item) =>
+            createMessage('assistant', item.text, item.isError),
+          ),
+          createMessage('assistant', cancellationText),
+        ]);
+        return;
+      }
+    }
+
+    const pendingMessages = [];
+    if (text) {
+      pendingMessages.push(createMessage('user', text));
+    }
+    for (const item of uploadFeedback) {
+      pendingMessages.push(createMessage('assistant', item.text, item.isError));
+    }
+    if (pendingMessages.length > 0) {
+      setMessages((previousMessages) => [...previousMessages, ...pendingMessages]);
     }
 
     const hasUploadedImage = uploadedFilenames.some(isImageFilename);
@@ -345,6 +443,13 @@ function App() {
           duplicate={duplicateFilePrompt}
           onCancel={() => resolveDuplicateUploadDecision(false)}
           onConfirm={() => resolveDuplicateUploadDecision(true)}
+        />
+      )}
+
+      {uploadProgress && !duplicateFilePrompt && (
+        <UploadProgressDialog
+          progress={uploadProgress}
+          onCancel={handleCancelUpload}
         />
       )}
     </div>

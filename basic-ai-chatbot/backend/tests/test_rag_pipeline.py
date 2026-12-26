@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -459,6 +460,45 @@ class RagPipelineTestCase(unittest.TestCase):
         # Re-ingesting the same stored filename is idempotent.
         self.assertEqual(rag_service.ingest_file("duplicate.pdf"), 0)
         self.assertEqual(vector_store.count_chunks(), 2)
+
+    def test_cancelled_upload_is_cleaned_up(self) -> None:
+        self.write_pdf(
+            self.upload_dir / "cancelled.pdf",
+            [
+                "SYNTHETIC CANCELLED RECORD - NOT A REAL PATIENT. "
+                "Patient: Synthetic Patient C. Diagnosis: Migraine."
+            ],
+        )
+        original_ingest = uploads_route.ingest_file
+        calls = []
+
+        def slow_ingest(filename: str) -> int:
+            calls.append(filename)
+            time.sleep(0.05)
+            return original_ingest(filename)
+
+        class DisconnectingRequest:
+            def __init__(self) -> None:
+                self.checks = 0
+
+            async def is_disconnected(self) -> bool:
+                self.checks += 1
+                return self.checks > 1
+
+        request = DisconnectingRequest()
+        with (
+            patch.object(uploads_route, "ingest_file", side_effect=slow_ingest),
+            patch.object(uploads_route, "INGESTION_POLL_INTERVAL", 0.005),
+        ):
+            completed = asyncio.run(
+                uploads_route._ingest_upload(request, "cancelled.pdf")
+            )
+
+        self.assertFalse(completed)
+        self.assertGreaterEqual(request.checks, 2)
+        self.assertEqual(calls, ["cancelled.pdf"])
+        self.assertFalse((self.upload_dir / "cancelled.pdf").exists())
+        self.assertEqual(vector_store.count_chunks(), 0)
 
     def test_index_persists_across_backend_restart(self) -> None:
         writer = (

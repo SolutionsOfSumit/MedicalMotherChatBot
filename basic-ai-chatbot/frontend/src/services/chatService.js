@@ -9,35 +9,18 @@ export class DuplicateFileError extends Error {
   }
 }
 
-export async function uploadFile(file, { allowDuplicate = false } = {}) {
-  const formData = new FormData();
-  formData.append('file', file);
-  if (allowDuplicate) {
-    formData.append('allow_duplicate', 'true');
+export class UploadCancelledError extends Error {
+  constructor(message = 'Upload cancelled.') {
+    super(message);
+    this.name = 'UploadCancelledError';
   }
+}
 
-  let response;
-
-  try {
-    response = await fetch(`${API_BASE_URL}/api/upload`, {
-      method: 'POST',
-      body: formData,
-    });
-  } catch {
-    throw new Error('Cannot reach the server. Make sure the backend is running and try again.');
-  }
-
-  let data = null;
-  try {
-    data = await response.json();
-  } catch {
-    data = null;
-  }
-
-  if (!response.ok) {
+function parseUploadResponse(status, data, file) {
+  if (status < 200 || status >= 300) {
     const detail = data?.detail;
     if (
-      response.status === 409 &&
+      status === 409 &&
       detail &&
       typeof detail === 'object' &&
       detail.code === 'duplicate_file'
@@ -76,6 +59,91 @@ export async function uploadFile(file, { allowDuplicate = false } = {}) {
   }
 
   return { message: data.message, filename: data.filename };
+}
+
+export function uploadFile(file, { allowDuplicate = false, onProgress, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new UploadCancelledError());
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('file', file);
+    if (allowDuplicate) {
+      formData.append('allow_duplicate', 'true');
+    }
+
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+
+    const cleanup = () => {
+      signal?.removeEventListener('abort', handleAbort);
+    };
+
+    function handleAbort() {
+      xhr.abort();
+    }
+
+    const settle = (callback) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      callback();
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    xhr.upload.addEventListener('progress', (event) => {
+      if (settled || !event.lengthComputable || event.total <= 0) {
+        return;
+      }
+      onProgress?.(Math.min(Math.max(event.loaded / event.total, 0), 1));
+    });
+
+    xhr.upload.addEventListener('load', () => {
+      if (!settled) {
+        onProgress?.(1);
+      }
+    });
+
+    xhr.addEventListener('load', () => {
+      settle(() => {
+        let data = null;
+        try {
+          data = JSON.parse(xhr.responseText);
+        } catch {
+          data = null;
+        }
+        try {
+          resolve(parseUploadResponse(xhr.status, data, file));
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
+
+    xhr.addEventListener('error', () => {
+      settle(() => {
+        reject(
+          new Error('Cannot reach the server. Make sure the backend is running and try again.'),
+        );
+      });
+    });
+
+    xhr.addEventListener('abort', () => {
+      settle(() => {
+        reject(new UploadCancelledError());
+      });
+    });
+
+    xhr.open('POST', `${API_BASE_URL}/api/upload`);
+    xhr.send(formData);
+  });
 }
 
 export async function listLibraryDocuments() {

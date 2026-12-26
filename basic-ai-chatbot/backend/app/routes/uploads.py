@@ -3,17 +3,19 @@ import logging
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from app.config import UPLOAD_DIR
 from app.schemas.upload import UploadResponse
 from app.services.rag_service import ingest_file
+from app.services.vector_store import delete_file_chunks
 
 router = APIRouter(tags=["uploads"])
 logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
+INGESTION_POLL_INTERVAL = 0.25
 UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -36,8 +38,53 @@ def _unique_destination(filename: str) -> Path:
     return destination
 
 
+async def _discard_cancelled_upload(filename: str) -> None:
+    try:
+        await asyncio.to_thread(delete_file_chunks, filename)
+    except Exception:
+        logger.warning("Could not remove chunks for cancelled upload %s", filename)
+    try:
+        (UPLOAD_DIR / filename).unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not remove cancelled uploaded file %s", filename)
+
+
+def _consume_task_exception(task: asyncio.Task) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+async def _ingest_upload(request: Request, filename: str) -> bool:
+    """Index an upload, discarding it when the client cancels mid-request."""
+    if await request.is_disconnected():
+        await _discard_cancelled_upload(filename)
+        return False
+
+    task = asyncio.create_task(asyncio.to_thread(ingest_file, filename))
+    try:
+        while not task.done():
+            await asyncio.wait({task}, timeout=INGESTION_POLL_INTERVAL)
+            if not task.done() and await request.is_disconnected():
+                try:
+                    await task
+                except Exception:
+                    pass
+                await _discard_cancelled_upload(filename)
+                return False
+
+        try:
+            task.result()
+        except Exception as exc:
+            logger.warning("Could not index uploaded file %s: %s", filename, exc)
+        return True
+    finally:
+        if not task.done():
+            task.add_done_callback(_consume_task_exception)
+
+
 @router.post("/upload", response_model=UploadResponse)
 async def upload_file(
+    request: Request,
     file: UploadFile = File(...),
     allow_duplicate: bool = Form(default=False),
 ) -> UploadResponse:
@@ -93,7 +140,7 @@ async def upload_file(
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 
     try:
-        await asyncio.to_thread(ingest_file, destination.name)
+        await _ingest_upload(request, destination.name)
     except Exception as exc:
         logger.warning("Could not index uploaded file %s: %s", destination.name, exc)
 
