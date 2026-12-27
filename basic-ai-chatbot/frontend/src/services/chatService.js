@@ -1,4 +1,13 @@
-const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const MISSING_API_URL_MESSAGE =
+  'Backend URL is not configured. Set VITE_API_URL in frontend/.env (or in your Vercel environment variables) and rebuild the frontend.';
+
+function getApiBaseUrl() {
+  if (!API_BASE_URL) {
+    throw new Error(MISSING_API_URL_MESSAGE);
+  }
+  return API_BASE_URL;
+}
 
 export class DuplicateFileError extends Error {
   constructor(message, { filename, suggestedFilename }) {
@@ -65,6 +74,14 @@ export function uploadFile(file, { allowDuplicate = false, onProgress, signal } 
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new UploadCancelledError());
+      return;
+    }
+
+    let baseUrl;
+    try {
+      baseUrl = getApiBaseUrl();
+    } catch (error) {
+      reject(error);
       return;
     }
 
@@ -141,7 +158,7 @@ export function uploadFile(file, { allowDuplicate = false, onProgress, signal } 
       });
     });
 
-    xhr.open('POST', `${API_BASE_URL}/api/upload`);
+    xhr.open('POST', `${baseUrl}/api/upload`);
     xhr.send(formData);
   });
 }
@@ -187,9 +204,10 @@ function isValidIsoDate(value) {
 
 export async function listLibraryDocuments() {
   let response;
+  const baseUrl = getApiBaseUrl();
 
   try {
-    response = await fetch(`${API_BASE_URL}/api/library`);
+    response = await fetch(`${baseUrl}/api/library`);
   } catch {
     throw new Error('Cannot reach the server. Make sure the backend is running and try again.');
   }
@@ -229,9 +247,10 @@ export async function listLibraryDocuments() {
 
 export async function listCalendarDocuments() {
   let response;
+  const baseUrl = getApiBaseUrl();
 
   try {
-    response = await fetch(`${API_BASE_URL}/api/calendar`);
+    response = await fetch(`${baseUrl}/api/calendar`);
   } catch {
     throw new Error('Cannot reach the server. Make sure the backend is running and try again.');
   }
@@ -274,10 +293,11 @@ export async function listCalendarDocuments() {
 
 export async function deleteLibraryDocument(filename) {
   let response;
+  const baseUrl = getApiBaseUrl();
 
   try {
     response = await fetch(
-      `${API_BASE_URL}/api/library/${encodeURIComponent(filename)}`,
+      `${baseUrl}/api/library/${encodeURIComponent(filename)}`,
       { method: 'DELETE' },
     );
   } catch {
@@ -312,9 +332,10 @@ export async function deleteLibraryDocument(filename) {
 
 export async function clearRag() {
   let response;
+  const baseUrl = getApiBaseUrl();
 
   try {
-    response = await fetch(`${API_BASE_URL}/api/rag`, {
+    response = await fetch(`${baseUrl}/api/rag`, {
       method: 'DELETE',
     });
   } catch {
@@ -345,9 +366,10 @@ export async function clearRag() {
 
 export async function sendMessage(message, files = []) {
   let response;
+  const baseUrl = getApiBaseUrl();
 
   try {
-    response = await fetch(`${API_BASE_URL}/api/chat`, {
+    response = await fetch(`${baseUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message, files }),
@@ -421,13 +443,13 @@ export function getSourcePreviewUrl(preview) {
   if (preview.kind === 'pdf') {
     params.set('page', String(preview.page || 1));
   }
-  return `${API_BASE_URL}/api/source-preview?${params.toString()}`;
+  return `${getApiBaseUrl()}/api/source-preview?${params.toString()}`;
 }
 
 export function getSourceFileUrl(preview) {
   const params = new URLSearchParams();
   params.set('filename', preview.filename);
-  const baseUrl = `${API_BASE_URL}/api/source-file?${params.toString()}`;
+  const baseUrl = `${getApiBaseUrl()}/api/source-file?${params.toString()}`;
   if (preview.kind === 'pdf') {
     return `${baseUrl}#page=${preview.page || 1}`;
   }

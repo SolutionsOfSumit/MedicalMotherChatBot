@@ -48,10 +48,11 @@ basic-ai-chatbot/
 │   ├── chroma_db/             # ChromaDB vector store (auto-created, gitignored)
 │   ├── uploads/               # uploaded files (auto-created, gitignored)
 │   ├── venv/                  # local virtual environment (gitignored)
-│   ├── .env                   # local secrets (gitignored)
+│   ├── .env                   # local settings/secrets (gitignored)
 │   ├── .env.example           # template for .env
 │   ├── .gitignore
 │   ├── requirements.txt
+│   ├── run.py                 # local Uvicorn launcher using BACKEND_HOST/BACKEND_PORT
 │   └── tests/
 │       └── test_rag_pipeline.py # offline RAG unit/API tests (temp storage, fake embeddings/chat)
 ├── frontend/
@@ -76,6 +77,8 @@ basic-ai-chatbot/
 │   ├── index.html
 │   ├── package.json
 │   ├── vite.config.js
+│   ├── .env                   # local frontend settings (gitignored)
+│   ├── .env.example           # template for frontend URL/ports
 │   └── .gitignore
 └── README.md
 ```
@@ -129,7 +132,9 @@ They are loaded with `python-dotenv` and read in `backend/app/config.py`.
 | `AI_MODEL` | No | `gpt-4o-mini` | `backend/app/config.py` -> `backend/app/services/ai_client.py` | Chat/vision model name sent in the request body. |
 | `AI_EMBEDDING_URL` | No | derived from `AI_API_URL` (OpenAI fallback: `https://api.openai.com/v1/embeddings`) | `backend/app/config.py` -> `backend/app/services/embedding_service.py` | Full URL of the embeddings endpoint used for ChromaDB ingestion/retrieval. |
 | `AI_EMBEDDING_MODEL` | No | `gemini-embedding-001` when `AI_API_URL` is a `generativelanguage.googleapis.com` URL, otherwise `text-embedding-3-small` | `backend/app/config.py` -> `backend/app/services/embedding_service.py` | Embedding model name sent in the request body. |
-| `FRONTEND_ORIGIN` | No | `http://localhost:5173` | `backend/app/config.py` -> `backend/app/main.py` | Origin allowed by CORS (`CORSMiddleware`). |
+| `FRONTEND_ORIGIN` | No | `http://localhost:5173` | `backend/app/config.py` -> `backend/app/main.py` | Origin(s) allowed by CORS (`CORSMiddleware`). Comma-separate multiple origins (for example a Vercel URL and `http://localhost:5173`); trailing slashes are ignored. |
+| `BACKEND_HOST` | No | `127.0.0.1` | `backend/app/config.py` -> `backend/run.py` | Host used by the local `python run.py` launcher. Render ignores it and uses its own `--host 0.0.0.0`. |
+| `BACKEND_PORT` | No | `8000` | `backend/app/config.py` -> `backend/run.py` | Port used by the local `python run.py` launcher. On Render, use the platform's `$PORT` in the start command. |
 
 Example for Google Gemini (OpenAI-compatible endpoint) in `backend/.env`:
 
@@ -140,15 +145,18 @@ AI_MODEL=gemini-3.5-flash-lite
 
 With that URL, the embeddings endpoint (`.../v1beta/openai/embeddings`) and model (`gemini-embedding-001`) are derived automatically using the same `AI_API_KEY`; no extra key or local embedding model is needed. Optional overrides are documented in `backend/.env.example`.
 
-### Frontend environment variable
+### Frontend environment variables
 
-Read in `frontend/src/services/chatService.js` through `import.meta.env.VITE_API_URL`.
+Template: `frontend/.env.example`. Local values (gitignored): `frontend/.env`.
+All frontend URLs and ports live in `frontend/.env`; Vite reads them from there, and in production Vercel supplies them as Project Settings -> Environment Variables. Restart `npm run dev`, or redeploy on Vercel, after changing them (Vite embeds `VITE_*` values at build time).
 
 | Variable | Required | Default | Where it is read | Purpose |
 | --- | --- | --- | --- | --- |
-| `VITE_API_URL` | No | `http://localhost:8000` | `frontend/src/services/chatService.js` | Base URL of the backend API. Needed only if the backend does not run at `http://localhost:8000`. Set it in a local `frontend/.env.local` (not created by default) and restart `npm run dev`. |
+| `VITE_API_URL` | **Yes** (local `.env` and Vercel) | none — the app shows a configuration error if empty | `frontend/src/services/chatService.js` | Base URL of the backend API without a trailing slash or `/api` suffix (for example `http://localhost:8000` locally or `https://your-backend.onrender.com` on Vercel). |
+| `VITE_PORT` | No | `5173` | `frontend/vite.config.js` | Vite dev server port (`npm run dev`). Keep it in sync with `FRONTEND_ORIGIN` in `backend/.env` locally. |
+| `VITE_PREVIEW_PORT` | No | `4173` | `frontend/vite.config.js` | Vite preview server port (`npm run preview`). |
 
-Nothing else is required in a frontend `.env`; the default above works for local development.
+For a local checkout, create `frontend/.env` from the template (`copy .env.example .env` on Windows, `cp .env.example .env` on macOS/Linux). The local template already points at `http://localhost:8000` and ports `5173`/`4173`.
 
 ## Run locally
 
@@ -205,9 +213,15 @@ Open `backend/.env` and set at least:
 AI_API_KEY=your_real_api_key_here
 ```
 
-Optional variables (`AI_API_URL`, `AI_MODEL`, `FRONTEND_ORIGIN`) already have working defaults. Restart the backend after any change to `.env`.
+Optional variables (`AI_API_URL`, `AI_MODEL`, `FRONTEND_ORIGIN`, `BACKEND_HOST`, `BACKEND_PORT`) already have working defaults. Restart the backend after any change to `.env`.
 
 Start the API server from the `backend/` directory (with the virtual environment active):
+
+```bash
+python run.py
+```
+
+`run.py` starts Uvicorn with auto-reload on the `BACKEND_HOST`/`BACKEND_PORT` from `backend/.env` (defaults `127.0.0.1:8000`). Without `.env` host/port variables you can also run Uvicorn directly:
 
 ```bash
 uvicorn app.main:app --reload --port 8000
@@ -217,7 +231,7 @@ Backend URL: `http://localhost:8000` (interactive API docs: `http://localhost:80
 
 ### 2. Start the frontend
 
-Open a second terminal:
+Create `frontend/.env` from `frontend/.env.example` if it does not exist yet (this workspace already has one), then open a second terminal:
 
 ```bash
 cd basic-ai-chatbot/frontend
@@ -225,7 +239,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173` in your browser. Vite is configured to always use port `5173` (`frontend/vite.config.js`), which matches the backend's default `FRONTEND_ORIGIN`.
+Open `http://localhost:5173` in your browser. Vite uses `VITE_PORT` from `frontend/.env` (`strictPort: true`), and the app calls `VITE_API_URL` from the same file, so the defaults match the backend's `FRONTEND_ORIGIN`.
 
 ### 3. Use the chatbot
 
@@ -259,6 +273,27 @@ npm run build
 npm run preview
 ```
 
+The build uses `VITE_API_URL` from `frontend/.env` (or the shell/Vercel environment). `npm run preview` uses `VITE_PREVIEW_PORT` (default `4173`).
+
+## Deploying frontend on Vercel and backend on Render
+
+All settings stay in `.env` files locally; on Render/Vercel, add the same variables in each service's dashboard (do not upload `.env`).
+
+**Backend — Render Web Service**
+
+- Root Directory: `basic-ai-chatbot/backend`
+- Build Command: `pip install -r requirements.txt`
+- Start Command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+- Environment variables: `PYTHON_VERSION` (for example `3.13.9`), `AI_API_KEY`, `AI_API_URL`, `AI_MODEL`, `AI_EMBEDDING_MODEL`, and `FRONTEND_ORIGIN` set to your Vercel URL (comma-separate additional origins such as `http://localhost:5173` or Vercel preview URLs).
+- Render's filesystem is ephemeral: `backend/uploads/` and `backend/chroma_db/` are lost on restarts/redeploys/spin-downs unless you attach a persistent disk (and make `UPLOAD_DIR`/`CHROMA_DIR` point to it). ChromaDB + RapidOCR also need more than a small free-tier memory limit.
+
+**Frontend — Vercel Static Site**
+
+- Root Directory: `basic-ai-chatbot/frontend`
+- Framework Preset: Vite; Build Command: `npm run build`; Output Directory: `dist`
+- Environment variable: `VITE_API_URL` set to your deployed backend URL (for example `https://your-backend.onrender.com`) for the environments you deploy (Production/Preview). Redeploy after changing it so Vite rebuilds with the new URL.
+- The frontend talks to the backend directly; no proxy is needed. Make sure the backend's `FRONTEND_ORIGIN` includes the Vercel origin.
+
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -266,7 +301,8 @@ npm run preview
 | Frontend shows "AI service is not configured..." (HTTP 503) | `AI_API_KEY` is empty in `backend/.env`. Add your key and restart Uvicorn. |
 | Frontend shows "The AI service returned an error (HTTP 503)" or "rate-limited or out of quota" | The configured AI model is overloaded or unavailable on the provider's free tier. Try again, or set `AI_MODEL` in `backend/.env` to another available model and restart Uvicorn. |
 | Frontend shows "The AI service rejected the API key..." | The key is invalid or lacks access to `AI_MODEL`. Check both values and restart the backend. |
-| Frontend shows "Cannot reach the server..." | The backend is not running at `http://localhost:8000`. Start it, or set `VITE_API_URL` in `frontend/.env.local` to the correct URL and restart `npm run dev`. |
+| Frontend shows "Cannot reach the server..." | The backend is not running at the URL in `VITE_API_URL` (`frontend/.env`). Start the backend, or set the correct backend URL in `frontend/.env` and restart `npm run dev` (on Vercel, set `VITE_API_URL` in Project Settings and redeploy). |
+| Frontend shows "Backend URL is not configured..." | `VITE_API_URL` is missing/empty in `frontend/.env` locally or in Vercel Environment Variables. Add it and restart `npm run dev` or redeploy. |
 | Upload fails with "The file is too large..." | Each file must be 10 MB or smaller. |
 | Upload fails with "The uploaded file is empty." or "invalid name" | Select a non-empty file with a normal filename. |
 | "File already exists" dialog appears | A file with the same name is already stored in `backend/uploads/`. Choose **Cancel** to skip it, or **Upload anyway** to save a numbered copy (for example `name_1.pdf`). To replace the original instead, delete it in the **Library** tab first. |
@@ -284,8 +320,8 @@ npm run preview
 | Follow-up question without attachments says information was not found | Make sure the document was uploaded/indexed successfully; attach it again to retry indexing. Previously uploaded files from before this feature are indexed the next time they are attached in chat. |
 | PDF page preview is wrong for an older upload | PDFs indexed before page metadata was added fall back to page 1 in sources/previews. Delete `backend/chroma_db/` and re-upload the PDF to rebuild a page-aware index (this clears the existing vector index). |
 | Backend fails to start with a `python-multipart`, `pymupdf`, `rapidocr`, `PIL`, `pillow_heif`, or `chromadb` error | Reinstall backend dependencies: `pip install -r requirements.txt` (in `backend/` or the repo root). |
-| Browser console reports a CORS error | Make sure you opened the app at `http://localhost:5173` (not `127.0.0.1` or another port) or update `FRONTEND_ORIGIN` in `backend/.env` and restart Uvicorn. |
-| Port 5173 is already in use | Vite is set to fail instead of switching ports so CORS stays correct. Free port 5173, or change `server.port` in `frontend/vite.config.js` and `FRONTEND_ORIGIN` in `backend/.env` together. |
+| Browser console reports a CORS error | Make sure you opened the app at the origin listed in `FRONTEND_ORIGIN` in `backend/.env` (default `http://localhost:5173`, not `127.0.0.1` or another port). For a Vercel frontend, add its URL to `FRONTEND_ORIGIN` (comma-separate multiple origins) and restart Uvicorn/Render. |
+| Port 5173 is already in use | Vite is set to fail instead of switching ports so CORS stays correct. Free the port, or change `VITE_PORT` in `frontend/.env` and `FRONTEND_ORIGIN` in `backend/.env` together. |
 
 ## Behaviour notes
 
