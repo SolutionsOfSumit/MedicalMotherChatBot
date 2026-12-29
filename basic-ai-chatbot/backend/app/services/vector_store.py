@@ -122,9 +122,12 @@ def replace_file_chunks(
     chunks: list[str],
     embeddings: list[list[float]],
     pages: list[int | None] | None = None,
+    extras: list[dict] | None = None,
 ) -> None:
     if pages is not None and len(pages) != len(chunks):
         raise ValueError("pages must match chunks length")
+    if extras is not None and len(extras) != len(chunks):
+        raise ValueError("extras must match chunks length")
 
     metadatas = []
     for index in range(len(chunks)):
@@ -135,6 +138,13 @@ def replace_file_chunks(
         }
         if pages is not None and pages[index] is not None:
             metadata["page"] = int(pages[index])
+        if extras is not None:
+            extra = extras[index] or {}
+            for key in ("uncertain", "verified"):
+                if key in extra and extra[key] is not None:
+                    metadata[key] = int(bool(extra[key]))
+            if extra.get("extraction_method"):
+                metadata["extraction_method"] = str(extra["extraction_method"])[:32]
         metadatas.append(metadata)
 
     collection = _get_collection()
@@ -180,6 +190,9 @@ def query_chunks(
             "chunk_index": metadata.get("chunk_index", 0),
             "source_type": metadata.get("source_type", ""),
             "page": metadata.get("page"),
+            "uncertain": bool(metadata.get("uncertain")),
+            "verified": bool(metadata.get("verified")),
+            "extraction_method": metadata.get("extraction_method", ""),
             "distance": distance,
         }
         for document, metadata, distance in zip(documents, metadatas, distances)

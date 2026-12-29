@@ -36,6 +36,7 @@ function createMessage(
   isError = false,
   sources = null,
   sourcePreviews = null,
+  warnings = null,
 ) {
   nextMessageId += 1;
   return {
@@ -45,6 +46,7 @@ function createMessage(
     isError,
     sources,
     sourcePreviews,
+    warnings,
   };
 }
 
@@ -279,7 +281,7 @@ function App() {
       setIsLoading(true);
 
       try {
-        const { reply, sources, sourcePreviews } = await sendMessage(
+        const { reply, sources, sourcePreviews, warnings } = await sendMessage(
           promptText,
           uploadedFilenames,
         );
@@ -291,6 +293,7 @@ function App() {
             false,
             sources,
             sourcePreviews,
+            warnings,
           ),
         ]);
       } catch (error) {

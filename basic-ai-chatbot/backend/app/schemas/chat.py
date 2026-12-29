@@ -46,3 +46,4 @@ class ChatResponse(BaseModel):
     sources: list[str] = Field(default_factory=list)
     source_previews: list[SourcePreview] = Field(default_factory=list)
     show_inline_source: bool = False
+    warnings: list[str] = Field(default_factory=list)

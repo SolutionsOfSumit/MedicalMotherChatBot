@@ -23,6 +23,8 @@ from app.routes import uploads as uploads_route
 from app.services import (
     ai_service,
     calendar_service,
+    document_pipeline,
+    extraction_store,
     image_service,
     library_service,
     pdf_service,
@@ -56,9 +58,12 @@ class RagPipelineTestCase(unittest.TestCase):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="mothergpt_rag_test_"))
         self.upload_dir = self.temp_dir / "uploads"
         self.chroma_dir = self.temp_dir / "chroma"
+        self.extracted_dir = self.temp_dir / "extracted"
         self.upload_dir.mkdir()
         self._patches = [
             patch.object(rag_service, "UPLOAD_DIR", self.upload_dir),
+            patch.object(document_pipeline, "UPLOAD_DIR", self.upload_dir),
+            patch.object(extraction_store, "EXTRACTED_DIR", self.extracted_dir),
             patch.object(pdf_service, "UPLOAD_DIR", self.upload_dir),
             patch.object(image_service, "UPLOAD_DIR", self.upload_dir),
             patch.object(previews_route, "UPLOAD_DIR", self.upload_dir),
@@ -190,7 +195,7 @@ class RagPipelineTestCase(unittest.TestCase):
                 "What is Synthetic Patient A's diagnosis and current medication?"
             )
         )
-        self.assertIn("--- synthetic_patient_a.pdf (chunk 0) ---", context)
+        self.assertIn("--- synthetic_patient_a.pdf (page 1, chunk 0) ---", context)
         self.assertIn("Type 2 diabetes mellitus", context)
         self.assertIn("Metformin 500 mg twice daily", context)
 
@@ -640,6 +645,7 @@ class RagPipelineTestCase(unittest.TestCase):
                     }
                 ],
                 "show_inline_source": False,
+                "warnings": [],
             },
         )
         messages = chat.call_args.args[0]
@@ -667,6 +673,7 @@ class RagPipelineTestCase(unittest.TestCase):
                 "sources": [],
                 "source_previews": [],
                 "show_inline_source": False,
+                "warnings": [],
             },
         )
         messages = chat.call_args.args[0]
@@ -757,6 +764,7 @@ class RagPipelineTestCase(unittest.TestCase):
                     }
                 ],
                 "show_inline_source": False,
+                "warnings": [],
             },
         )
 
@@ -793,13 +801,14 @@ class RagPipelineTestCase(unittest.TestCase):
             "request_chat_completion",
             side_effect=AssertionError("Chat must not be called for show-source requests."),
         ):
-            reply, sources, previews, show_inline_source = asyncio.run(
+            reply, sources, previews, show_inline_source, warnings = asyncio.run(
                 ai_service.generate_reply_with_source_details("show me the source")
             )
         self.assertEqual(reply, ai_service.SHOW_SOURCE_REPLY)
         self.assertEqual(sources, ["synthetic_patient_a.pdf"])
         self.assertEqual(previews, preview)
         self.assertTrue(show_inline_source)
+        self.assertEqual(warnings, [])
 
         image = {"filename": "synthetic_image.png", "data_url": "data:image/png;base64,AAAA"}
         with patch.object(ai_service, "AI_API_KEY", "test-key"), patch.object(
@@ -837,6 +846,7 @@ class RagPipelineTestCase(unittest.TestCase):
                     }
                 ],
                 "show_inline_source": True,
+                "warnings": [],
             },
         )
 
@@ -851,13 +861,14 @@ class RagPipelineTestCase(unittest.TestCase):
             "request_chat_completion",
             side_effect=AssertionError("Chat must not be called for show-source requests."),
         ):
-            reply, sources, previews, show_inline_source = asyncio.run(
+            reply, sources, previews, show_inline_source, warnings = asyncio.run(
                 ai_service.generate_reply_with_source_details("show me the source")
             )
         self.assertEqual(reply, ai_service.SHOW_SOURCE_UNAVAILABLE_REPLY)
         self.assertEqual(sources, [])
         self.assertEqual(previews, [])
         self.assertFalse(show_inline_source)
+        self.assertEqual(warnings, [])
 
     def test_pdf_page_metadata_and_source_preview_endpoint(self) -> None:
         from PIL import Image
@@ -1078,6 +1089,8 @@ class RagPipelineTestCase(unittest.TestCase):
                 "size_bytes": (self.upload_dir / "synthetic_multipage.pdf")
                 .stat()
                 .st_size,
+                "extraction_status": None,
+                "uncertain_pages": [],
             },
         )
         self.assertEqual(
@@ -1089,6 +1102,8 @@ class RagPipelineTestCase(unittest.TestCase):
                 "size_bytes": (self.upload_dir / "synthetic_photo.png")
                 .stat()
                 .st_size,
+                "extraction_status": None,
+                "uncertain_pages": [],
             },
         )
         self.assertEqual(by_name["synthetic_notes.txt"]["kind"], "file")

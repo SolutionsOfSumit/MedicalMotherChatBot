@@ -66,6 +66,12 @@ function Message({ message }) {
   const sourceItems = showSources
     ? buildSourceItems(message.sources, message.sourcePreviews)
     : [];
+  const warnings =
+    !isUser && !message.isError && Array.isArray(message.warnings)
+      ? message.warnings.filter(
+          (warning) => typeof warning === 'string' && warning.trim(),
+        )
+      : [];
 
   const bubble = (
     <div
@@ -140,6 +146,23 @@ function Message({ message }) {
                   </li>
                 );
               })}
+            </ul>
+          </div>
+        )}
+
+        {warnings.length > 0 && (
+          <div
+            className="message-warnings"
+            role="alert"
+            aria-label="Unverified extraction warnings"
+          >
+            <p className="message-warnings-label">
+              Verify before relying on this answer
+            </p>
+            <ul className="message-warnings-list">
+              {warnings.map((warning, index) => (
+                <li key={`${index}-${warning}`}>{warning}</li>
+              ))}
             </ul>
           </div>
         )}

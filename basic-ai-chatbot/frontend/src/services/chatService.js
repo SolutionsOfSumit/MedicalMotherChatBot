@@ -186,7 +186,29 @@ function parseDocumentEntry(rawDocument) {
     rawDocument.size_bytes >= 0
       ? Math.floor(rawDocument.size_bytes)
       : 0;
-  return { filename, kind, pageCount, sizeBytes };
+  const extractionStatus =
+    rawDocument.extraction_status === 'needs_review' ||
+    rawDocument.extraction_status === 'ready' ||
+    rawDocument.extraction_status === 'verified'
+      ? rawDocument.extraction_status
+      : null;
+  const uncertainPages = Array.isArray(rawDocument.uncertain_pages)
+    ? Array.from(
+        new Set(
+          rawDocument.uncertain_pages.filter(
+            (page) => Number.isInteger(page) && page > 0,
+          ),
+        ),
+      ).sort((first, second) => first - second)
+    : [];
+  return {
+    filename,
+    kind,
+    pageCount,
+    sizeBytes,
+    extractionStatus,
+    uncertainPages,
+  };
 }
 
 function isValidIsoDate(value) {
@@ -434,7 +456,209 @@ export async function sendMessage(message, files = []) {
     }
   }
 
-  return { reply: data.reply, sources, sourcePreviews };
+  const warnings = Array.isArray(data.warnings)
+    ? data.warnings
+        .filter((warning) => typeof warning === 'string' && warning.trim())
+        .map((warning) => warning.trim())
+    : [];
+
+  return { reply: data.reply, sources, sourcePreviews, warnings };
+}
+
+function parseExtractedPage(rawPage) {
+  if (!rawPage || typeof rawPage !== 'object') {
+    return null;
+  }
+  const method =
+    rawPage.method === 'digital' || rawPage.method === 'vision' || rawPage.method === 'ocr'
+      ? rawPage.method
+      : 'vision';
+  const page = Number.isInteger(rawPage.page) && rawPage.page > 0 ? rawPage.page : null;
+  const uncertainSegments = [];
+  if (Array.isArray(rawPage.uncertain_segments)) {
+    for (const segment of rawPage.uncertain_segments) {
+      if (!segment || typeof segment !== 'object') {
+        continue;
+      }
+      const text = typeof segment.text === 'string' ? segment.text : '';
+      if (!text.trim()) {
+        continue;
+      }
+      const categories = Array.isArray(segment.categories)
+        ? segment.categories.filter(
+            (category) => typeof category === 'string' && category.trim(),
+          )
+        : [];
+      uncertainSegments.push({
+        text,
+        reason: typeof segment.reason === 'string' ? segment.reason : '',
+        critical: Boolean(segment.critical),
+        categories,
+      });
+    }
+  }
+  const corrections = [];
+  if (Array.isArray(rawPage.corrections)) {
+    for (const correction of rawPage.corrections) {
+      if (!correction || typeof correction !== 'object') {
+        continue;
+      }
+      if (
+        typeof correction.original !== 'string' ||
+        typeof correction.corrected !== 'string'
+      ) {
+        continue;
+      }
+      corrections.push({
+        original: correction.original,
+        corrected: correction.corrected,
+        reason: typeof correction.reason === 'string' ? correction.reason : '',
+      });
+    }
+  }
+  const rejectedCorrections = [];
+  if (Array.isArray(rawPage.rejected_corrections)) {
+    for (const correction of rawPage.rejected_corrections) {
+      if (!correction || typeof correction !== 'object') {
+        continue;
+      }
+      if (
+        typeof correction.original !== 'string' ||
+        typeof correction.corrected !== 'string'
+      ) {
+        continue;
+      }
+      rejectedCorrections.push({
+        original: correction.original,
+        corrected: correction.corrected,
+        reason: typeof correction.reason === 'string' ? correction.reason : '',
+        blockedCategories: Array.isArray(correction.blocked_categories)
+          ? correction.blocked_categories.filter((item) => typeof item === 'string')
+          : [],
+      });
+    }
+  }
+  return {
+    page,
+    method,
+    text: typeof rawPage.text === 'string' ? rawPage.text : '',
+    handwritten: Boolean(rawPage.handwritten),
+    uncertainSegments,
+    corrections,
+    rejectedCorrections,
+    needsReview: Boolean(rawPage.needs_review),
+    verified: Boolean(rawPage.verified),
+    verifiedAt: typeof rawPage.verified_at === 'string' ? rawPage.verified_at : null,
+    extractionError:
+      typeof rawPage.extraction_error === 'string' ? rawPage.extraction_error : null,
+    truncated: Boolean(rawPage.truncated),
+  };
+}
+
+function parseExtractionPayload(data, filename) {
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    !Array.isArray(data.pages) ||
+    typeof data.status !== 'string'
+  ) {
+    throw new Error('The server returned an unexpected response.');
+  }
+  const pages = [];
+  for (const rawPage of data.pages) {
+    const parsedPage = parseExtractedPage(rawPage);
+    if (parsedPage) {
+      pages.push(parsedPage);
+    }
+  }
+  if (pages.length === 0) {
+    throw new Error('The server returned an unexpected response.');
+  }
+  const kind =
+    data.kind === 'pdf' ? 'pdf' : data.kind === 'image' ? 'image' : 'file';
+  const status =
+    data.status === 'needs_review' || data.status === 'verified'
+      ? data.status
+      : 'ready';
+  return {
+    filename: typeof data.filename === 'string' && data.filename.trim() ? data.filename.trim() : filename,
+    kind,
+    pageCount: Number.isInteger(data.page_count) ? data.page_count : null,
+    status,
+    extractedAt: typeof data.extracted_at === 'string' ? data.extracted_at : '',
+    updatedAt: typeof data.updated_at === 'string' ? data.updated_at : null,
+    truncated: Boolean(data.truncated),
+    pages,
+    message: typeof data.message === 'string' ? data.message : '',
+    reindexedChunks: Number.isInteger(data.reindexed_chunks)
+      ? data.reindexed_chunks
+      : 0,
+  };
+}
+
+export async function getDocumentExtraction(filename) {
+  let response;
+  const baseUrl = getApiBaseUrl();
+
+  try {
+    response = await fetch(
+      `${baseUrl}/api/documents/${encodeURIComponent(filename)}/extraction`,
+    );
+  } catch {
+    throw new Error('Cannot reach the server. Make sure the backend is running and try again.');
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const errorMessage =
+      typeof data?.detail === 'string'
+        ? data.detail
+        : 'Something went wrong while loading the extracted text. Please try again.';
+    throw new Error(errorMessage);
+  }
+
+  return parseExtractionPayload(data, filename);
+}
+
+export async function updateDocumentExtraction(filename, pages) {
+  let response;
+  const baseUrl = getApiBaseUrl();
+
+  try {
+    response = await fetch(
+      `${baseUrl}/api/documents/${encodeURIComponent(filename)}/extraction`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pages }),
+      },
+    );
+  } catch {
+    throw new Error('Cannot reach the server. Make sure the backend is running and try again.');
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    const errorMessage =
+      typeof data?.detail === 'string'
+        ? data.detail
+        : 'Something went wrong while saving the extracted text. Please try again.';
+    throw new Error(errorMessage);
+  }
+
+  return parseExtractionPayload(data, filename);
 }
 
 export function getSourcePreviewUrl(preview) {

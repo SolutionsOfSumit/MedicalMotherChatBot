@@ -7,6 +7,7 @@ from app.config import AI_API_KEY
 from app.services.ai_client import request_chat_completion
 from app.services.image_service import extract_attached_images
 from app.services.rag_service import (
+    collect_source_warnings,
     ensure_files_ingested,
     generate_grounded_answer,
     retrieve_context_with_source_previews,
@@ -81,7 +82,7 @@ def _merge_previews(*preview_groups: list[dict]) -> list[dict]:
 
 async def generate_reply_with_source_details(
     message: str, files: list[str] | None = None
-) -> tuple[str, list[str], list[dict], bool]:
+) -> tuple[str, list[str], list[dict], bool, list[str]]:
     if not AI_API_KEY:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -106,9 +107,10 @@ async def generate_reply_with_source_details(
             [image["filename"] for image in attached_images], retrieved_sources
         )
         previews = _merge_previews(image_previews, retrieved_previews)
+        warnings = await asyncio.to_thread(collect_source_warnings, previews)
         if previews:
-            return SHOW_SOURCE_REPLY, sources, previews, True
-        return SHOW_SOURCE_UNAVAILABLE_REPLY, sources, previews, False
+            return SHOW_SOURCE_REPLY, sources, previews, True, warnings
+        return SHOW_SOURCE_UNAVAILABLE_REPLY, sources, previews, False, warnings
 
     if attached_images:
         image_previews = [
@@ -119,6 +121,7 @@ async def generate_reply_with_source_details(
             [image["filename"] for image in attached_images], retrieved_sources
         )
         previews = _merge_previews(image_previews, retrieved_previews)
+        warnings = await asyncio.to_thread(collect_source_warnings, previews)
         system_prompt = SYSTEM_PROMPT_WITH_FILES
         content_parts = []
         if retrieved_context:
@@ -138,13 +141,17 @@ async def generate_reply_with_source_details(
         content_parts.append({"type": "text", "text": f"User question: {message}"})
         user_content = content_parts
     elif retrieved_context:
+        warnings = await asyncio.to_thread(
+            collect_source_warnings, retrieved_previews
+        )
         reply = await asyncio.to_thread(
             generate_grounded_answer, message, retrieved_context
         )
-        return reply, retrieved_sources, retrieved_previews, False
+        return reply, retrieved_sources, retrieved_previews, False, warnings
     else:
         sources = []
         previews = []
+        warnings = []
         system_prompt = SYSTEM_PROMPT
         user_content = message
 
@@ -153,13 +160,13 @@ async def generate_reply_with_source_details(
         {"role": "user", "content": user_content},
     ]
     reply = await asyncio.to_thread(request_chat_completion, messages)
-    return reply, sources, previews, False
+    return reply, sources, previews, False, warnings
 
 
 async def generate_reply_with_source_previews(
     message: str, files: list[str] | None = None
 ) -> tuple[str, list[str], list[dict]]:
-    reply, sources, previews, _ = await generate_reply_with_source_details(
+    reply, sources, previews, _, _ = await generate_reply_with_source_details(
         message, files
     )
     return reply, sources, previews
@@ -168,7 +175,7 @@ async def generate_reply_with_source_previews(
 async def generate_reply_with_sources(
     message: str, files: list[str] | None = None
 ) -> tuple[str, list[str]]:
-    reply, sources, _, _ = await generate_reply_with_source_details(message, files)
+    reply, sources, _, _, _ = await generate_reply_with_source_details(message, files)
     return reply, sources
 
 

@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 UPLOAD_DIR = BASE_DIR / "uploads"
+EXTRACTED_DIR = BASE_DIR / "extracted"
 CHROMA_DIR = BASE_DIR / "chroma_db"
 load_dotenv(BASE_DIR / ".env")
 

@@ -4,11 +4,33 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from app.config import UPLOAD_DIR
+from app.services.extraction_store import (
+    delete_extraction_record,
+    load_extraction_record,
+)
 from app.services.image_service import is_image_filename
 from app.services.pdf_service import get_pdf_page_count
 from app.services.vector_store import delete_file_chunks
 
 logger = logging.getLogger(__name__)
+
+
+def _extraction_summary(filename: str) -> tuple[str | None, list[int]]:
+    record = load_extraction_record(filename)
+    if record is None:
+        return None, []
+    status = record.get("status")
+    if not isinstance(status, str) or not status:
+        status = None
+    uncertain_pages: list[int] = []
+    for page in record.get("pages") or []:
+        page_number = page.get("page")
+        if not isinstance(page_number, int) or page.get("verified"):
+            continue
+        if page.get("needs_review") or page.get("uncertain_segments"):
+            if page_number not in uncertain_pages:
+                uncertain_pages.append(page_number)
+    return status, sorted(uncertain_pages)
 
 
 def list_library_documents() -> list[dict]:
@@ -44,12 +66,15 @@ def list_library_documents() -> list[dict]:
         except OSError:
             continue
 
+        extraction_status, uncertain_pages = _extraction_summary(path.name)
         documents.append(
             {
                 "filename": path.name,
                 "kind": kind,
                 "page_count": page_count,
                 "size_bytes": size_bytes,
+                "extraction_status": extraction_status,
+                "uncertain_pages": uncertain_pages,
             }
         )
     return documents
@@ -80,6 +105,8 @@ def delete_library_document(filename: str) -> dict:
             status_code=500,
             detail="Could not delete the uploaded file. Please try again.",
         ) from exc
+
+    delete_extraction_record(filename)
 
     return {
         "message": f"File deleted successfully: {filename}",

@@ -4,9 +4,41 @@ import {
   deleteLibraryDocument,
   listLibraryDocuments,
 } from '../services/chatService.js';
+import ExtractionReviewModal from './ExtractionReviewModal.jsx';
 import LibraryDocumentModal from './LibraryDocumentModal.jsx';
 
 const COLLAPSED_DOCUMENT_LIMIT = 2;
+
+const EXTRACTION_STATUS_LABELS = {
+  needs_review: 'Needs review',
+  ready: 'Extracted',
+  verified: 'Verified',
+};
+
+function getExtractionStatusLabel(status) {
+  return EXTRACTION_STATUS_LABELS[status] || null;
+}
+
+function getUncertainPagesFromRecord(record) {
+  if (!record || record.kind !== 'pdf') {
+    return [];
+  }
+  return Array.from(
+    new Set(
+      record.pages
+        .filter(
+          (page) =>
+            Number.isInteger(page.page) &&
+            page.page > 0 &&
+            !page.verified &&
+            (page.needsReview ||
+              (page.uncertainSegments &&
+                page.uncertainSegments.length > 0)),
+        )
+        .map((page) => page.page),
+    ),
+  ).sort((first, second) => first - second);
+}
 
 function formatFileSize(bytes) {
   if (bytes < 1024) {
@@ -54,6 +86,7 @@ function LibraryView() {
   const [confirmingFilename, setConfirmingFilename] = useState(null);
   const [deletingFilename, setDeletingFilename] = useState(null);
   const [deleteError, setDeleteError] = useState(null);
+  const [reviewDocument, setReviewDocument] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -115,6 +148,9 @@ function LibraryView() {
       if (activeDocument?.filename === doc.filename) {
         setActiveDocument(null);
       }
+      if (reviewDocument?.filename === doc.filename) {
+        setReviewDocument(null);
+      }
     } catch (deleteFailure) {
       setDeleteError(
         deleteFailure instanceof Error
@@ -127,14 +163,29 @@ function LibraryView() {
     }
   };
 
+  const handleExtractionUpdated = (record) => {
+    setDocuments((previousDocuments) =>
+      previousDocuments.map((item) =>
+        item.filename === record.filename
+          ? {
+              ...item,
+              extractionStatus: record.status,
+              uncertainPages: getUncertainPagesFromRecord(record),
+            }
+          : item,
+      ),
+    );
+  };
+
   return (
     <main className="library-view" aria-label="Document library">
       <div className="library-header">
         <div>
           <h2>Library</h2>
           <p>
-            All uploaded documents. Click a document to open it, or delete it
-            from the library and RAG index.
+            All uploaded documents. Click a document to open it, review or
+            verify its extracted text, or delete it from the library and RAG
+            index.
           </p>
         </div>
         <div className="library-header-actions">
@@ -199,6 +250,8 @@ function LibraryView() {
               const canPreview = isPreviewable(doc);
               const isConfirming = confirmingFilename === doc.filename;
               const isDeleting = deletingFilename === doc.filename;
+              const statusLabel = getExtractionStatusLabel(doc.extractionStatus);
+              const hasUncertainPages = doc.uncertainPages.length > 0;
 
               return (
                 <li className="library-list-item" key={doc.filename}>
@@ -222,6 +275,26 @@ function LibraryView() {
                       <span className="library-list-meta">
                         {canPreview ? getDocumentMeta(doc) : 'No preview available'}
                       </span>
+                      {(statusLabel || hasUncertainPages) && (
+                        <span className="library-list-extraction">
+                          {statusLabel && (
+                            <span
+                              className={`extraction-badge extraction-badge--status-${doc.extractionStatus}`}
+                            >
+                              {statusLabel}
+                            </span>
+                          )}
+                          {hasUncertainPages && (
+                            <span className="library-list-uncertain">
+                              Check{' '}
+                              {doc.uncertainPages.length === 1
+                                ? 'page'
+                                : 'pages'}{' '}
+                              {doc.uncertainPages.join(', ')}
+                            </span>
+                          )}
+                        </span>
+                      )}
                     </span>
                     {canPreview && (
                       <span className="library-list-chevron" aria-hidden="true">
@@ -230,42 +303,56 @@ function LibraryView() {
                     )}
                   </button>
 
-                  <div className="library-delete-actions">
-                    {isConfirming ? (
-                      <>
+                  <div className="library-row-actions">
+                    {canPreview && (
+                      <button
+                        type="button"
+                        className="button button--secondary library-list-action"
+                        onClick={() => setReviewDocument(doc)}
+                        disabled={isDeleting}
+                        aria-label={`Review extracted text: ${doc.filename}`}
+                        title={`Review extracted text for ${doc.filename}`}
+                      >
+                        Review text
+                      </button>
+                    )}
+                    <div className="library-delete-actions">
+                      {isConfirming ? (
+                        <>
+                          <button
+                            type="button"
+                            className="button button--danger library-list-delete"
+                            onClick={() => handleDeleteDocument(doc)}
+                            disabled={deletingFilename !== null}
+                            aria-label={`Confirm delete document: ${doc.filename}`}
+                          >
+                            {isDeleting ? 'Deleting...' : 'Confirm delete'}
+                          </button>
+                          <button
+                            type="button"
+                            className="button button--secondary library-list-delete"
+                            onClick={() => setConfirmingFilename(null)}
+                            disabled={deletingFilename !== null}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
                         <button
                           type="button"
                           className="button button--danger library-list-delete"
-                          onClick={() => handleDeleteDocument(doc)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setConfirmingFilename(doc.filename);
+                          }}
                           disabled={deletingFilename !== null}
-                          aria-label={`Confirm delete document: ${doc.filename}`}
+                          aria-label={`Delete document: ${doc.filename}`}
+                          title={`Delete ${doc.filename}`}
                         >
-                          {isDeleting ? 'Deleting...' : 'Confirm delete'}
+                          Delete
                         </button>
-                        <button
-                          type="button"
-                          className="button button--secondary library-list-delete"
-                          onClick={() => setConfirmingFilename(null)}
-                          disabled={deletingFilename !== null}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="button button--danger library-list-delete"
-                        onClick={() => {
-                          setDeleteError(null);
-                          setConfirmingFilename(doc.filename);
-                        }}
-                        disabled={deletingFilename !== null}
-                        aria-label={`Delete document: ${doc.filename}`}
-                        title={`Delete ${doc.filename}`}
-                      >
-                        Delete
-                      </button>
-                    )}
+                      )}
+                    </div>
                   </div>
                 </li>
               );
@@ -294,6 +381,14 @@ function LibraryView() {
         <LibraryDocumentModal
           file={activeDocument}
           onClose={() => setActiveDocument(null)}
+        />
+      )}
+
+      {reviewDocument && (
+        <ExtractionReviewModal
+          file={reviewDocument}
+          onClose={() => setReviewDocument(null)}
+          onUpdated={handleExtractionUpdated}
         />
       )}
     </main>

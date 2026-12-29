@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from app.config import UPLOAD_DIR
 from app.schemas.upload import UploadResponse
+from app.services.extraction_store import delete_extraction_record
 from app.services.rag_service import ingest_file
 from app.services.vector_store import delete_file_chunks
 
@@ -47,6 +48,7 @@ async def _discard_cancelled_upload(filename: str) -> None:
         (UPLOAD_DIR / filename).unlink(missing_ok=True)
     except OSError:
         logger.warning("Could not remove cancelled uploaded file %s", filename)
+    delete_extraction_record(filename)
 
 
 def _consume_task_exception(task: asyncio.Task) -> None:

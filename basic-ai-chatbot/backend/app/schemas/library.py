@@ -6,6 +6,8 @@ class LibraryDocument(BaseModel):
     kind: str
     page_count: int | None = None
     size_bytes: int
+    extraction_status: str | None = None
+    uncertain_pages: list[int] = Field(default_factory=list)
 
 
 class LibraryResponse(BaseModel):
